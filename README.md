@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/banner.png" alt="Henkan 変換" width="560"></p>
+
 # 変換 Henkan 🎤➡️🎹
 
 [![Release](https://img.shields.io/github/v/release/GooberNiko/Henkan)](https://github.com/GooberNiko/Henkan/releases/latest)

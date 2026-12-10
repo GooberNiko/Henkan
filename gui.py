@@ -178,6 +178,7 @@ class App(tk.Tk):
         super().__init__()
         from u2v import __version__
         self.title('変換 Henkan ' + __version__)
+        self._set_icon()
         self.geometry('960x900')
         self.minsize(820, 640)
         self.runner = Runner(self)
@@ -601,12 +602,28 @@ class App(tk.Tk):
         self.easy_done.set('After the Windows prompt and its window finish, open your VOCALOID editor: '
                            'the singer is called "%s".' % self.v['pkg_name'].get())
 
+    def _set_icon(self):
+        """The Henkan logo in the title bar and the taskbar."""
+        try:
+            if sys.platform == 'win32':
+                import ctypes          # own taskbar button (not python.exe's) so the logo shows there too
+                ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID('GooberNiko.Henkan')
+                self.iconbitmap(default=os.path.join(ROOT, 'assets', 'henkan.ico'))
+            self._icon = tk.PhotoImage(file=os.path.join(ROOT, 'assets', 'henkan.png'))
+            self.iconphoto(True, self._icon)
+        except (tk.TclError, OSError, AttributeError):
+            pass
+
     def _header(self):
         from u2v import __version__
         h = tk.Frame(self, background=INK)
         h.pack(fill='x')
-        tk.Label(h, text='変換', background=INK, foreground=ACCENT,
-                 font=('Yu Gothic UI', 22, 'bold')).pack(side='left', padx=(16, 8), pady=6)
+        try:
+            self._logo = tk.PhotoImage(file=os.path.join(ROOT, 'assets', 'henkan_48.png'))
+            tk.Label(h, image=self._logo, background=INK).pack(side='left', padx=(14, 10), pady=6)
+        except tk.TclError:
+            tk.Label(h, text='変換', background=INK, foreground=ACCENT,
+                     font=('Yu Gothic UI', 22, 'bold')).pack(side='left', padx=(16, 8), pady=6)
         t = tk.Frame(h, background=INK)
         t.pack(side='left')
         tk.Label(t, text='Henkan', background=INK, foreground='#ffffff',
