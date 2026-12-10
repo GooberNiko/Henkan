@@ -737,6 +737,37 @@ def _build_fresh(exe, seg_folder, db_path, name, dictionary, language, log, boos
         _remove_db(db_path)
 
 
+def corrected_f0(rows):
+    """{seg file: recorded f0} from manifest rows, with pitch-tracker slips undone: a voicebank folder is
+    sung at one pitch, so a transition whose measured f0 sits about a whole multiple (2..6x) above or
+    below its folder's median was a harmonic (or subharmonic) the tracker locked onto, not the note.
+    Goober EN read 558 Hz for some 114 Hz units; the build then "fixed" a buzz that was not there."""
+    import numpy as np
+    from collections import defaultdict
+    by_group = defaultdict(list)
+    for r in rows:
+        f0 = float(r.get('f0_hz') or 0)
+        if r.get('kind') == 'art' and f0 > 0:
+            by_group[r.get('group', '')].append(f0)
+    med = {g: float(np.median(v)) for g, v in by_group.items() if len(v) >= 8}
+    out = {}
+    for r in rows:
+        f0 = float(r.get('f0_hz') or 0)
+        m = med.get(r.get('group', ''))
+        if f0 > 0 and m:
+            q = f0 / m
+            for n in range(2, 7):
+                for k in (n, 1.0 / n):
+                    if abs(q / k - 1) < 0.12:
+                        f0 /= k
+                        break
+                else:
+                    continue
+                break
+        out[r['file'] + '|' + r['unit']] = f0
+    return out
+
+
 def octave_errors(db_path, seg_folder):
     """{unit key: (analysed / recorded pitch, [(seg file, recorded f0)])} for transition units whose
     analysed pitch is about an octave (or more) away from the pitch they were recorded at."""
@@ -746,14 +777,16 @@ def octave_errors(db_path, seg_folder):
     got = dbtool_io.db_pitches(db_path)
     want = defaultdict(list)
     with open(os.path.join(seg_folder, 'manifest.csv'), encoding='utf-8-sig', newline='') as fh:
-        for r in csv.DictReader(fh):
-            ph = r['unit'].split()
-            f0 = float(r['f0_hz'] or 0)
-            # stationaries read an octave off still rendered clean (Teto's i, M, o): only transitions
-            if r['kind'] != 'art' or f0 <= 0 or not any(p.split('#')[0] in P.SUSTAINED for p in ph):
-                continue
-            key = ('art',) + tuple(ph)
-            want[key].append((r['file'], f0))
+        rows = list(csv.DictReader(fh))
+    fixed = corrected_f0(rows)
+    for r in rows:
+        ph = r['unit'].split()
+        f0 = fixed[r['file'] + '|' + r['unit']]
+        # stationaries read an octave off still rendered clean (Teto's i, M, o): only transitions
+        if r['kind'] != 'art' or f0 <= 0 or not any(p.split('#')[0] in P.SUSTAINED for p in ph):
+            continue
+        key = ('art',) + tuple(ph)
+        want[key].append((r['file'], f0))
     import numpy as np
     bad = {}
     for k, files in want.items():

@@ -475,7 +475,8 @@ def _check_db(ctx, db_path, out, log):
             out.append(Finding('octave', unit, f, 'bad', 'analysed at %.1fx its real pitch' % ratio, 'boost',
                                {'f0': f0, 'ratio': round(ratio, 2)}))
     # frame by frame: units made only of held sounds should have a steady pitch inside the DB
-    f0_of = {r['file']: float(r['f0_hz'] or 0) for r in ctx.rows}
+    fixed = dbtool_build.corrected_f0(ctx.rows)
+    f0_of = {r['file']: fixed[r['file'] + '|' + r['unit']] for r in ctx.rows}
     for key, path in have.items():
         phs = key[1:]
         if not all(_base(p) in P.SUSTAINED or _base(p) in P.NASAL for p in phs):

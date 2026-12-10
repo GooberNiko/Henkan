@@ -33,3 +33,20 @@ class Pitch(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TestCorrectedF0(unittest.TestCase):
+    def test_harmonic_slips_undone(self):
+        from u2v import dbtool_build
+        rows = [{'file': 'g%02d' % i, 'unit': 'k a', 'kind': 'art', 'group': 'C3', 'f0_hz': '%.1f' % (114 + i % 3)}
+                for i in range(10)]
+        rows += [{'file': 'x1', 'unit': 'Sil e', 'kind': 'art', 'group': 'C3', 'f0_hz': '558.2'},   # 5th harmonic
+                 {'file': 'x2', 'unit': 'I k', 'kind': 'art', 'group': 'C3', 'f0_hz': '227.9'},     # octave
+                 {'file': 'x3', 'unit': 'a i', 'kind': 'art', 'group': 'C3', 'f0_hz': '150.0'},     # just sung higher
+                 {'file': 'x4', 'unit': 'a', 'kind': 'stationary', 'group': 'C3', 'f0_hz': '57.4'}]  # subharmonic
+        f = dbtool_build.corrected_f0(rows)
+        self.assertAlmostEqual(f['x1|Sil e'], 111.6, delta=1)
+        self.assertAlmostEqual(f['x2|I k'], 113.95, delta=1)
+        self.assertEqual(f['x3|a i'], 150.0)
+        self.assertAlmostEqual(f['x4|a'], 114.8, delta=1)
+        self.assertEqual(f['g00|k a'], 114.0)
