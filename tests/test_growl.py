@@ -44,6 +44,19 @@ class TestGrowlify(unittest.TestCase):
         _ts, f0 = audio.f0_track(y, SR, 0, len(y) / SR)
         self.assertAlmostEqual(float(np.median(f0)), 260.0, delta=6)
 
+    def test_psola_moves_pitch_keeps_formant_and_length(self):
+        t = np.arange(int(0.8 * SR)) / SR
+        x = sum(np.exp(-((130.0 * h - 700) / 250) ** 2) * np.sin(2 * np.pi * 130.0 * h * t) for h in range(1, 60))
+        x = (0.3 * x / np.abs(x).max()).astype(np.float32)
+        y = growl.psola_shift(x, 2.0, SR, 130.0)
+        self.assertEqual(len(y), len(x))
+        seg = y[4410:4410 + 16384]
+        Y = np.abs(np.fft.rfft(seg * np.hanning(len(seg))))
+        f = np.fft.rfftfreq(len(seg), 1 / SR)
+        peaks = sorted(f[(f > 100) & (f < 1500)][np.argsort(Y[(f > 100) & (f < 1500)])[-3:]])
+        self.assertTrue(all(abs(p / 260.0 - round(p / 260.0)) < 0.03 for p in peaks), peaks)   # harmonics of 260
+        self.assertTrue(any(abs(p - 780) < 15 for p in peaks), peaks)                        # formant stays ~700
+
 
 class TestAddGrowl(unittest.TestCase):
     def setUp(self):
@@ -75,12 +88,31 @@ class TestAddGrowl(unittest.TestCase):
         rows = list(csv.DictReader(open(os.path.join(self.d, 'manifest.csv'), encoding='utf-8-sig')))
         hz = [float(r['f0_hz']) for r in rows if r['unit'] == growl.GWL]
         self.assertEqual(len(hz), 3)
-        self.assertTrue(hz[0] < 130 < hz[2])
+        np.testing.assert_allclose(hz, growl.growl_pitches(130.0), rtol=0.03)   # moved up from a low voice
+        for k in (1, 2, 3):                        # analysed clean; the growled copy is the same sound
+            clean, rough = (audio.read_wav(os.path.join(self.d, 'gwl_%02d%s.wav' % (k, e)))[0] for e in ('', '.growl'))
+            self.assertEqual(len(clean), len(rough))
+            self.assertGreater(np.corrcoef(clean, rough)[0, 1], 0.5)
         # again: replaced, not doubled
         growl.add_growl(self.d, log=lambda s: None)
         rows = list(csv.DictReader(open(os.path.join(self.d, 'manifest.csv'), encoding='utf-8-sig')))
         self.assertEqual(sum(r['unit'] == growl.GWL for r in rows), 3)
         self.assertEqual(open(os.path.join(self.d, 'dictionary.txt'), encoding='latin-1').read().count('\tgwl'), 1)
+
+    def test_apply_growl_audio(self):
+        growl.add_growl(self.d, log=lambda s: None)
+        db = os.path.join(self.d, 'DB')
+        held = os.path.join(db, 'voice', 'stationary', 'normal', growl.GWL)
+        os.makedirs(held)
+        for k in (1, 2, 3):                        # the DBTool keeps the samples as they were in the WAV
+            with open(os.path.join(held, '%%%d%%' % k), 'wb') as f:
+                f.write(b'FRM2' + b'\x01' * 99 + growl._pcm(os.path.join(self.d, 'gwl_%02d.wav' % k))[6:] + b'end')
+        self.assertEqual(growl.apply_growl_audio(self.d, db, log=lambda s: None), 3)
+        for k in (1, 2, 3):
+            data = open(os.path.join(held, '%%%d%%' % k), 'rb').read()
+            self.assertEqual(data[:103], b'FRM2' + b'\x01' * 99)
+            self.assertEqual(data[103:-3], growl._pcm(os.path.join(self.d, 'gwl_%02d.growl.wav' % k))[6:])
+            self.assertTrue(data.endswith(b'end'))
 
     def test_bad_source(self):
         with self.assertRaises(ValueError):

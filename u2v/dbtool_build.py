@@ -660,6 +660,8 @@ def build(exe, seg_folder, db_path, name=None, dictionary=None, language='Japane
         for part in (db_path + '.dat', db_path + '.tree', db_path):
             shutil.move(part, final + part[len(db_path):])
         shutil.rmtree(stage, ignore_errors=True)
+    from . import growl
+    growl.apply_growl_audio(seg_folder, final, log)
     return failed
 
 

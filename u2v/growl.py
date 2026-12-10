@@ -6,7 +6,10 @@ block, but it can analyse any held sound. So:
 
 1. convert: ``add_growl`` writes the growl sounds into the converted folder as held notes of an extra
    phoneme, ``gwl`` (in the Vowels group, so the DBTool analyses it like a held vowel);
-2. build: the DBTool analyses them like any other held note;
+2. build: the DBTool analyses them like any other held note. A made growl is analysed clean (the
+   subharmonic of a growl throws the DBTool's pitch about, and VOCALOID then sings the growl off pitch),
+   and ``apply_growl_audio`` puts the growled samples (``gwl_NN.growl.wav``, sample for sample the same
+   sound) into the built DB afterwards;
 3. pack: ``pack.pack_db`` copies their analysis into a VQM block, which is what the editor's GWL slider
    plays (``gwl`` itself stays in the DB; nobody types it).
 
@@ -17,7 +20,8 @@ Where the growl comes from (``source``):
 * ``alias:<oto alias>``: a growl the bank recorded itself (e.g. ``alias:a growl``);
 * ``wav:<file>``: any growl recording of this singer.
 
-Each source is turned into a few pitches around the bank's own, so GWL works across the range.
+A made growl is moved (formants kept) to a few pitches from GROWL_FLOOR up, where VOCALOID4's own growls
+are (Miku V4X: 293-521 Hz); a recorded one is turned into a few pitches around its own.
 """
 import csv
 import os
@@ -28,7 +32,14 @@ from . import audio, dbtool_io, phonemes as P
 
 GWL = 'gwl'
 SR = 44100
-SHIFTS = (-5, 0, 5)                   # semitones around the source pitch: one growl sound per pitch
+SHIFTS = (-5, 0, 5)                   # semitones around a recorded growl's pitch: one growl sound per pitch
+GROWL_FLOOR = 250.0                   # Hz: a made growl's lowest pitch (lower ones play back thin and smeared)
+STEPS = (0, 4, 8)                     # semitones above that: one made growl sound per pitch
+
+
+def growl_pitches(f0):
+    base = max(float(f0), GROWL_FLOOR)
+    return [base * 2 ** (s / 12.0) for s in STEPS]
 PREFERRED = ('a', 'Q', '{', 'V', 'aa', 'o', 'e', 'O:', 'i', 'M', 'u', 'i:', 'u:')
 
 
@@ -99,6 +110,71 @@ def shift_pitch(x, semitones, sr=SR):
     return audio.resample(x, int(round(sr * ratio)), sr)
 
 
+def _smooth_pitch(x, sr, f0_hint=None, ms=40.0):
+    """The sound's pitch per sample (Hz), octave slips removed and smoothed over ms."""
+    ts, f0 = audio.f0_track(x, sr, 0.0, len(x) / sr)
+    f0 = np.asarray(f0, dtype=float)
+    if len(f0) < 3:
+        return np.full(len(x), float(f0_hint or 150.0))
+    med = float(np.median(f0))
+    good = np.abs(np.log(np.maximum(f0, 1.0) / med)) < 0.2         # drop octave slips and misses
+    if good.sum() < 3:
+        return np.full(len(x), med)
+    f = np.interp(np.arange(len(x)) / sr, ts[good] + 0.015, f0[good])
+    k = max(1, int(ms / 1000.0 * sr))
+    pad = np.concatenate([np.full(k, f[0]), f, np.full(k, f[-1])])
+    return np.convolve(pad, np.ones(k) / k, 'same')[k:-k]
+
+
+def pitch_marks(x, sr, f0_hint=None):
+    """Sample index of one point per glottal cycle, evenly following the smoothed pitch, each moved to the
+    cycle's peak only if that is near (so a cycle with two similar peaks does not make the marks jump)."""
+    f = _smooth_pitch(x, sr, f0_hint)
+    phase = np.cumsum(f) / sr
+    cyc = np.floor(phase).astype(int)
+    starts = np.where(np.diff(cyc) > 0)[0] + 1
+    if len(starts) < 3:
+        return starts
+    # where in its cycle the waveform peaks, on average: every mark at that same point of its cycle
+    P = int(np.median(np.diff(starts)))
+    offs = [int(np.argmax(x[a:a + P])) for a in starts[:-1] if a + P <= len(x)]
+    ang = np.angle(np.mean(np.exp(2j * np.pi * np.array(offs) / P)))
+    shift = int(round((ang % (2 * np.pi)) / (2 * np.pi) * P))
+    marks = starts + shift
+    return marks[marks < len(x)]
+
+
+def psola_shift(x, ratio, sr=SR, f0_hint=None):
+    """Pitch times ratio, same length, same formants (TD-PSOLA): two-period grains cut around the source's
+    glottal cycles, laid down one per new period of the smoothed pitch times ratio."""
+    x = np.asarray(x, dtype=np.float64)
+    if abs(ratio - 1) < 1e-3:
+        return x.astype(np.float32)
+    f = _smooth_pitch(x, sr, f0_hint)
+    marks = pitch_marks(x, sr, f0_hint)
+    if len(marks) < 4:
+        return x.astype(np.float32)
+    y = np.zeros(len(x))
+    norm = np.zeros(len(x))
+    t = float(marks[0])
+    while t < marks[-1]:
+        k = int(np.argmin(np.abs(marks - t)))
+        c = int(marks[k])
+        P = int(round(sr / f[c]))
+        a, b = c - P, c + P
+        if a >= 0 and b <= len(x):
+            w = np.hanning(2 * P + 1)[:-1]
+            o = int(round(t)) - P
+            lo, hi = max(o, 0), min(o + 2 * P, len(y))
+            y[lo:hi] += (x[a:b] * w)[lo - o:hi - o]
+            norm[lo:hi] += w[lo - o:hi - o]
+        t += sr / (f[min(int(t), len(f) - 1)] * ratio)
+    y /= np.maximum(norm, 0.5)
+    rms_in = np.sqrt(np.mean(x[marks[0]:marks[-1]] ** 2))
+    rms_out = np.sqrt(np.mean(y[marks[0]:marks[-1]] ** 2)) + 1e-12
+    return (y * rms_in / rms_out).astype(np.float32)
+
+
 # ------------------------------------------------------------------ where the growl comes from
 def _rows(seg):
     with open(os.path.join(seg, 'manifest.csv'), encoding='utf-8-sig', newline='') as f:
@@ -167,9 +243,11 @@ def load_source(seg, source='auto', bank=None):
 
 
 # ------------------------------------------------------------------ writing the growl units
-def add_growl(seg, source='auto', bank=None, amount=1.0, shifts=SHIFTS, log=print):
+def add_growl(seg, source='auto', bank=None, amount=1.0, shifts=SHIFTS, log=print, targets=None):
     """Write the growl sounds into a converted folder as held notes of the phoneme gwl (one per pitch),
-    add gwl to its dictionary.txt and manifest.csv. Returns the number of growl sounds written."""
+    add gwl to its dictionary.txt and manifest.csv. A made growl is written clean (gwl_NN.wav, for the
+    DBTool) plus growled (gwl_NN.growl.wav, for apply_growl_audio after the build). targets: the made
+    growls' pitches in Hz (default growl_pitches). Returns the number of growl sounds written."""
     rows = _rows(seg)
     rows = [r for r in rows if r['unit'] != GWL]
     for fn in os.listdir(seg):                            # a growl written before: replace it
@@ -179,24 +257,33 @@ def add_growl(seg, source='auto', bank=None, amount=1.0, shifts=SHIFTS, log=prin
     if len(y) < int(0.2 * SR):
         raise ValueError('the growl source is too short (%.2f s; at least 0.2 s)' % (len(y) / SR))
     y = y[:int(1.6 * SR)]
-    if not growled:
-        y = growlify(y, SR, f0, amount)
     if f0 is None:
         _ts, tr = audio.f0_track(y, SR, 0.0, len(y) / SR)
         f0 = float(np.median(tr)) if len(tr) else 0.0
+    if not growled:
+        shifts = [12 * np.log2(t / f0) for t in (targets or growl_pitches(f0))]
     pad, fade = int(0.2 * SR), int(0.01 * SR)
     sil = (np.random.default_rng(3).standard_normal(pad) * 1e-4).astype(np.float32)
+    ramp_in, ramp_out = np.linspace(0, 1, fade, dtype=np.float32), np.linspace(1, 0, fade, dtype=np.float32)
+
+    def framed(b):
+        b = np.asarray(b, dtype=np.float32).copy()
+        b[:fade] *= ramp_in
+        b[-fade:] *= ramp_out
+        return np.concatenate([sil, b, sil])
     n = 0
     for k, st in enumerate(shifts):
-        body = shift_pitch(y, st).astype(np.float32)
-        if len(body) < int(0.25 * SR):
-            continue
-        body = body.copy()
-        body[:fade] *= np.linspace(0, 1, fade, dtype=np.float32)
-        body[-fade:] *= np.linspace(1, 0, fade, dtype=np.float32)
-        x = np.concatenate([sil, body, sil])
         name = 'gwl_%02d' % (k + 1)
         base = os.path.join(seg, name)
+        if growled:
+            body = shift_pitch(y, st).astype(np.float32)
+        else:
+            body = psola_shift(y, 2 ** (st / 12.0), SR, f0)
+        if len(body) < int(0.25 * SR):
+            continue
+        if not growled:
+            audio.write_wav(base + '.growl.wav', framed(growlify(body, SR, f0 * 2 ** (st / 12.0), amount)), SR)
+        x = framed(body)
         audio.write_wav(base + '.wav', x, SR)
         p0, p1, d = pad / SR, (pad + len(body)) / SR, len(x) / SR
         edge = fade / SR + min(0.05, 0.15 * (p1 - p0))        # same layout as the converter's stationaries
@@ -208,7 +295,7 @@ def add_growl(seg, source='auto', bank=None, amount=1.0, shifts=SHIFTS, log=prin
         hz = f0 * 2 ** (st / 12.0) if f0 else 0.0
         rows.append({'file': name, 'kind': 'stationary', 'unit': GWL, 'group': 'growl', 'utau_alias': '',
                      'utau_wav': '', 'f0_hz': '%.1f' % hz, 'boundary_detected': '',
-                     'derived': 'growl %s%+d st' % ('' if growled else 'made ', st)})
+                     'derived': 'growl %s%+.1f st' % ('' if growled else 'made ', st)})
         n += 1
     with open(os.path.join(seg, 'manifest.csv'), 'w', encoding='utf-8-sig', newline='') as f:
         w = csv.DictWriter(f, fieldnames=list(rows[0].keys()) if rows else
@@ -223,6 +310,74 @@ def add_growl(seg, source='auto', bank=None, amount=1.0, shifts=SHIFTS, log=prin
         f.write('\ngrowl (GWL in VOCALOID4): %d sound(s), %s, around %.0f Hz\n' % (n, what, f0 or 0))
     log('growl: %d sound(s) %s' % (n, what))
     return n
+
+
+def _pcm(path):
+    """The data chunk of a WAV file, as bytes."""
+    b = open(path, 'rb').read()
+    i = 12
+    while i + 8 <= len(b):
+        cid, size = b[i:i + 4], int.from_bytes(b[i + 4:i + 8], 'little')
+        if cid == b'data':
+            return b[i + 8:i + 8 + size]
+        i += 8 + size + (size & 1)
+    raise ValueError('%s: no data chunk' % path)
+
+
+def _held_run(data, clean, mid, probe):
+    """(a, b, start): data[a:b] is the longest run of clean's samples around its byte mid, clean's first
+    sample at data[start]; None when data holds no more than half of them."""
+    n = len(clean) // 2
+    hit = data.find(probe)
+    while hit >= 0:
+        start = hit - mid
+        i0 = (-start + 1) // 2 if start < 0 else 0
+        i1 = min(n, (len(data) - start) // 2)
+        same = (np.frombuffer(bytes(data[start + 2 * i0:start + 2 * i1]), '<i2') ==
+                np.frombuffer(clean[2 * i0:2 * i1], '<i2'))
+        k = mid // 2 - i0
+        off = np.where(~same)[0]
+        lo = (off[off < k].max() + 1) if (off < k).any() else 0
+        hi = off[off > k].min() if (off > k).any() else len(same)
+        if hi - lo >= n // 2:
+            return start + 2 * (i0 + lo), start + 2 * (i0 + hi), start
+        hit = data.find(probe, hit + 1)
+    return None
+
+
+def apply_growl_audio(seg, db_path, log=print):
+    """After the build: replace the clean samples of each made growl (gwl_NN.wav) in the built DB with its
+    growled ones (gwl_NN.growl.wav). The DBTool keeps a held note's samples as they were in the WAV, so
+    they are found by content. Returns the number of growl sounds replaced."""
+    growls = sorted(fn for fn in os.listdir(seg) if fn.startswith('gwl_') and fn.endswith('.growl.wav'))
+    if not growls:
+        return 0
+    held = os.path.join(db_path, 'voice', 'stationary')
+    files = [os.path.join(r, fn) for r, _d, fns in os.walk(held) for fn in fns
+             if os.path.basename(r) == GWL]
+    done = 0
+    for fn in growls:
+        clean = _pcm(os.path.join(seg, fn[:-len('.growl.wav')] + '.wav'))
+        rough = _pcm(os.path.join(seg, fn))
+        if len(clean) != len(rough):
+            raise ValueError('%s does not match its clean sound' % fn)
+        mid = (len(clean) // 2) & ~1
+        probe = clean[mid:mid + 1024]
+        for path in files:
+            data = bytearray(open(path, 'rb').read())
+            run = _held_run(data, clean, mid, probe)
+            if run is None:
+                continue
+            a, b, start = run
+            data[a:b] = rough[a - start:b - start]
+            with open(path, 'wb') as f:
+                f.write(data)
+            done += 1
+            break
+        else:
+            raise ValueError('the built DB has no samples of %s' % fn[:-len('.growl.wav')])
+    log('growl: growled audio put into %d growl sound(s) of the DB' % done)
+    return done
 
 
 def add_to_dictionary(path):
