@@ -56,17 +56,19 @@ def _start_error(ex, exe):
     return DBToolError('the DBTool (%s) cannot start: %s' % (exe, ex))
 
 
+def ascii_path(path):
+    """True when path is plain ASCII. The DBTool is an ANSI program and drops out on *any* non-ASCII
+    character in a path it is handed — even one this PC's code page could hold: with a user name like
+    C:\\Users\\廖泽鑫\\AppData\\Local\\Temp the temp folder is "encodable" in cp936 and the DBTool still
+    exits the moment it reads the dictionary path. So only plain ASCII may reach it."""
+    return all(ord(c) < 128 for c in path)
+
+
 def ansi_safe(path):
-    """The DBTool is an ANSI program: a path with characters outside this PC's Windows code page (a
-    Japanese bank name on a Portuguese PC, an accent on a Japanese one) never reaches it, and it then
-    quietly does nothing."""
-    try:
-        path.encode('mbcs', 'strict')
-    except LookupError:                           # not Windows
-        return True
-    except UnicodeEncodeError:
-        return False
-    return True
+    """The DBTool is an ANSI program: a path with characters outside plain ASCII (a Japanese bank name,
+    an accent, or a non-English Windows user name in the temp folder) never reaches it, and it then
+    quietly does nothing or exits. Same rule as ascii_path, kept as the name the rest of the code uses."""
+    return ascii_path(path)
 
 
 def _short_path(path):
@@ -81,14 +83,22 @@ _SAFE_ROOT = []
 
 
 def safe_temp():
-    """A folder for the DBTool's working files whose path the DBTool can read."""
+    """A folder for the DBTool's working files whose path the DBTool can read: plain ASCII only.
+
+    tempfile.gettempdir() is C:\\Users\\<name>\\AppData\\Local\\Temp, so every non-English Windows user
+    name puts non-ASCII characters into the folder the dictionary and the recordings are staged in —
+    and the DBTool, handed that path, exits on the spot. When the temp folder is not ASCII we use
+    another folder that is (the 8.3 short form of the same folder, Public, ProgramData, C:\\HenkanTemp),
+    so the staged dictionary stays somewhere the DBTool can open."""
     if _SAFE_ROOT:
         return _SAFE_ROOT[0]
     tmp = tempfile.gettempdir()
     drive = os.environ.get('SystemDrive', 'C:') + os.sep
-    for d in (tmp, _short_path(tmp), os.path.join(os.environ.get('ProgramData', drive + 'ProgramData'), 'Henkan'),
+    public = os.environ.get('PUBLIC') or os.path.join(drive, 'Users', 'Public')
+    for d in (tmp, _short_path(tmp), os.path.join(public, 'Henkan'),
+              os.path.join(os.environ.get('ProgramData', drive + 'ProgramData'), 'Henkan'),
               os.path.join(drive, 'HenkanTemp')):
-        if not ansi_safe(d):
+        if not ascii_path(d):
             continue
         try:
             os.makedirs(d, exist_ok=True)
@@ -97,8 +107,9 @@ def safe_temp():
             continue
         _SAFE_ROOT.append(d)
         return d
-    raise DBToolError('found no folder the DBTool can read (the temp folder %s has characters it cannot handle)'
-                      % tmp)
+    raise DBToolError('found no folder the DBTool can read: the temp folder (%s) has characters in its path '
+                      'that the DBTool cannot open (non-English Windows user name). Make a folder C:\\HenkanTemp '
+                      'and press Make my voicebank again, or set TMP and TEMP to a path with plain letters.' % tmp)
 
 
 def _mkdtemp(prefix):
@@ -688,19 +699,23 @@ def _build_fresh(exe, seg_folder, db_path, name, dictionary, language, log, boos
     if that gets stuck, again where the DBTool shows. A shown build that trips over pywinauto losing a
     window ("Invalid window handle") starts over once."""
     plan = (['hidden'] if hidden else []) + ['shown', 'shown']
+    seg_dict = os.path.join(seg_folder, 'dictionary.txt')
     for k, where in enumerate(plan):
         work = _mkdtemp('dbtool_seg_')
         keep = False
         try:
             _copy_seg(seg_folder, work)
-            if os.path.normcase(dictionary) != os.path.normcase(os.path.join(seg_folder, 'dictionary.txt')):
-                shutil.copy(dictionary, os.path.join(work, 'dictionary.txt'))
-            dictionary = os.path.join(work, 'dictionary.txt')     # a path the DBTool can read
+            # the dictionary must live in the ASCII work folder too (the DBTool exits on a non-ASCII
+            # path). Work on a fresh name each try: `dictionary` itself stays the caller's file, so a
+            # retry after this folder was deleted can still copy it instead of failing with "not found".
+            dict_work = os.path.join(work, 'dictionary.txt')
+            if os.path.normcase(dictionary) != os.path.normcase(seg_dict):
+                shutil.copy(dictionary, dict_work)
             _boost(work, boosted)
             if where == 'hidden':
                 return _on_hidden_desktop(
-                    lambda desk: _build(exe, work, db_path, name, dictionary, language, log, desk))
-            return _build(exe, work, db_path, name, dictionary, language, log)
+                    lambda desk: _build(exe, work, db_path, name, dict_work, language, log, desk))
+            return _build(exe, work, db_path, name, dict_work, language, log)
         except DBToolHandoff:
             keep = True                      # the DBTool still uses it: keep it for the user
             raise

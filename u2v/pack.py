@@ -773,8 +773,19 @@ UNINSTALL_BAT = ('set DB_COMPID={compid}\r\n'
 
 DEV_SLOT_APPEND_BAT = ('@echo off\r\n'
                        'set INI={ini}\r\n'
-                       'type "{slot_file}" >> "%INI%"\r\n'
-                       'echo dev slot added to %INI%\r\n')
+                       'type "%~dp0slot.txt" >> "%INI%"\r\n'
+                       'echo dev slot added to %INI%\r\n')          # %~dp0: no path in the bat to escape
+
+
+def _bat_encoding(text):
+    """Encoding to write a .bat in. cmd.exe reads non-ASCII text in the console's OEM code page (not
+    ASCII/UTF-8), e.g. a CJK singer name or install folder. Keep plain ASCII byte-for-byte as before;
+    only fall back when the text actually holds non-ASCII. Off Windows, UTF-8 keeps tests runnable."""
+    try:
+        text.encode('ascii')
+        return 'ascii'
+    except UnicodeEncodeError:
+        return 'oem' if os.name == 'nt' else 'utf-8'
 
 
 def _reg_add_lines(branches, compid, values, delete=False):
@@ -888,10 +899,11 @@ def write_install_scripts(package, editor, dest=None, compid=None, name=None, db
     dest = os.path.normpath(os.path.abspath(dest))
     install_bat = os.path.join(package, 'install.bat')
     uninstall_bat = os.path.join(package, 'uninstall.bat')
-    with open(install_bat, 'w', encoding='ascii', newline='') as f:
-        f.write(install_script(compid, name, dest, base, editor['kind'], db_version))
-    with open(uninstall_bat, 'w', encoding='ascii', newline='') as f:
-        f.write(install_script(compid, name, dest, base, editor['kind'], db_version, uninstall=True))
+    install_text = install_script(compid, name, dest, base, editor['kind'], db_version)
+    uninstall_text = install_script(compid, name, dest, base, editor['kind'], db_version, uninstall=True)
+    for path, text in ((install_bat, install_text), (uninstall_bat, uninstall_text)):
+        with open(path, 'w', encoding=_bat_encoding(text), newline='') as f:
+            f.write(text)
     return install_bat, dest
 
 
@@ -958,10 +970,19 @@ def write_dev_slot(editor_root, db_path, name=None, log=print):
     work = os.path.join(os.path.dirname(db_path), 'devslot_%d' % n)
     os.makedirs(work, exist_ok=True)
     slot_file = os.path.join(work, 'slot.txt')
-    with open(slot_file, 'w', encoding='latin-1', newline='') as f:
+    # DB_Dev.ini is an ANSI file, and latin-1 can hold no Chinese: a singer DB kept under a non-English
+    # user name (C:\Users\廖泽鑫\...) crashes here with UnicodeEncodeError. Write it in the code page the
+    # editor itself reads when latin-1 is not enough, and keep the .bat ASCII (it finds slot.txt itself).
+    try:
+        snippet.encode('latin-1')
+        enc = 'latin-1'
+    except UnicodeEncodeError:
+        enc = 'mbcs'
+    with open(slot_file, 'w', encoding=enc, newline='') as f:
         f.write(snippet)
     bat = os.path.join(work, 'add_dev_slot.bat')
-    with open(bat, 'w', encoding='ascii', newline='') as f:
-        f.write(DEV_SLOT_APPEND_BAT.format(ini=ini, slot_file=slot_file))
+    bat_text = DEV_SLOT_APPEND_BAT.format(ini=ini)
+    with open(bat, 'w', encoding=_bat_encoding(bat_text), newline='') as f:
+        f.write(bat_text)
     log('dev slot staged: run as administrator: %s' % bat)
     return bat
