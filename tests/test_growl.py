@@ -149,7 +149,7 @@ class TestGrowlFrames(unittest.TestCase):
         ver, typ, dlen = struct.unpack_from('<HHI', g, e1 + 8)
         self.assertEqual((ver, typ), (2, 386))
         harmonics = int(22050 // 130.0)
-        self.assertEqual(dlen // 8, harmonics + 2)
+        self.assertEqual(dlen // 8, min(harmonics, vqm.MAX_HARMONICS) + 2)
         e2 = e1 + s1
         self.assertEqual(struct.unpack_from('<HHI', g, e2 + 8)[2] // 8, 38)
         self.assertEqual(e2 + struct.unpack_from('<I', g, e2 + 4)[0], len(g))

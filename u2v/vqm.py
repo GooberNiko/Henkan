@@ -28,6 +28,8 @@ GROWL_FLAGS = 0x000E2287
 NYQUIST = 22050.0
 MAX_FRAMES = 87                   # VOCALOID4 growls are 72-87 frames (0.42-0.5 s); longer ones crash
 UNUSED = 1000.0                   # amplitudes above this mark unused partial slots (1e4)
+MAX_HARMONICS = 76                # the most any V4 growl frame uses (Miku's are 293-521 Hz); a low voice
+                                  # has ~230 below Nyquist, which the growl synthesis plays as glitches
 
 # anchor pitch (Hz) -> parameter words (index in the block: value)
 _ANCHORS = (
@@ -85,8 +87,8 @@ def smooth_env(freq, amp, step=600.0, width=950.0):
     return pts + [(1.0, ys[-1])]
 
 
-def to_growl_frame(frame):
-    """An ordinary FRM2 frame (bytes) -> a growl FRM2 frame (bytes)."""
+def to_growl_frame(frame, max_harmonics=MAX_HARMONICS):
+    """An ordinary FRM2 frame (bytes) -> a growl FRM2 frame (bytes), keeping the lowest max_harmonics."""
     if frame[:4] != b'FRM2':
         raise ValueError('not an FRM2 frame')
     n = struct.unpack_from('<I', frame, 28)[0]
@@ -103,10 +105,17 @@ def to_growl_frame(frame):
         # the DBTool writes the frame's pitch in cents from A4; growl frames carry Hz
         hz = 440.0 * 2 ** (f0 / 1200.0) if -6000.0 < f0 < 2000.0 else 0.0
         f0 = hz if abs(hz - fr[0]) < 0.2 * fr[0] else float(fr[0])
+    smooth = smooth_env(fr, am)                       # the spectral envelope still sees every harmonic
+    keep = np.zeros(n, bool)
+    keep[np.where(used)[0][:max_harmonics]] = True
+    F = np.where(keep, freq, 0).astype('<f4')
+    A = np.where(keep, amp, 1e4).astype('<f4')
+    P = np.where(keep, np.frombuffer(frame, '<f4', n, 32 + 8 * n), 0).astype('<f4')
     head = bytearray(frame[:32])
     struct.pack_into('<II', head, 20, GROWL_FLAGS, 0)
-    body = (bytes(head) + frame[32:32 + 12 * n] + struct.pack('<f', f0) + param_block(f0) +
-            env(harmonic_env(fr, am)) + env(smooth_env(fr, am)))
+    kf, ka = F[keep].astype(float), A[keep].astype(float)
+    body = (bytes(head) + F.tobytes() + A.tobytes() + P.tobytes() + struct.pack('<f', f0) + param_block(f0) +
+            env(harmonic_env(kf, ka)) + env(smooth))
     out = bytearray(body)
     struct.pack_into('<I', out, 4, len(out))
     return bytes(out)
