@@ -87,8 +87,12 @@ def smooth_env(freq, amp, step=600.0, width=950.0):
     return pts + [(1.0, ys[-1])]
 
 
-def to_growl_frame(frame, max_harmonics=MAX_HARMONICS):
-    """An ordinary FRM2 frame (bytes) -> a growl FRM2 frame (bytes), keeping the lowest max_harmonics."""
+def to_growl_frame(frame, max_harmonics=MAX_HARMONICS, t=None):
+    """An ordinary FRM2 frame (bytes) -> a growl FRM2 frame (bytes), keeping the lowest max_harmonics.
+
+    t: the frame's time in seconds (f64 at +12) from the start of the growl's own SND chunk. VOCALOID reads
+    the growl audio at that time: a frame left at its time inside the original held note points past the end
+    of the growl sound, and the render blows up into full-scale noise."""
     if frame[:4] != b'FRM2':
         raise ValueError('not an FRM2 frame')
     n = struct.unpack_from('<I', frame, 28)[0]
@@ -113,6 +117,8 @@ def to_growl_frame(frame, max_harmonics=MAX_HARMONICS):
     P = np.where(keep, np.frombuffer(frame, '<f4', n, 32 + 8 * n), 0).astype('<f4')
     head = bytearray(frame[:32])
     struct.pack_into('<II', head, 20, GROWL_FLAGS, 0)
+    if t is not None:
+        struct.pack_into('<d', head, 12, t)
     kf, ka = F[keep].astype(float), A[keep].astype(float)
     body = (bytes(head) + F.tobytes() + A.tobytes() + P.tobytes() + struct.pack('<f', f0) + param_block(f0) +
             env(harmonic_env(kf, ka)) + env(smooth))

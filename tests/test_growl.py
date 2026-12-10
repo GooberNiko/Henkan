@@ -154,6 +154,14 @@ class TestGrowlFrames(unittest.TestCase):
         self.assertEqual(struct.unpack_from('<HHI', g, e2 + 8)[2] // 8, 38)
         self.assertEqual(e2 + struct.unpack_from('<I', g, e2 + 4)[0], len(g))
 
+    def test_time_restarts_at_the_growl_sound(self):
+        from u2v import vqm
+        f = bytearray(self.ordinary())
+        struct.pack_into('<d', f, 12, 0.27)                 # its time inside the original held note
+        self.assertEqual(struct.unpack_from('<d', vqm.to_growl_frame(bytes(f)), 12)[0], 0.27)
+        self.assertAlmostEqual(struct.unpack_from('<d', vqm.to_growl_frame(bytes(f), t=3 * 256 / 44100.), 12)[0],
+                               0.017415, places=6)
+
     def test_params_follow_pitch_and_clamp(self):
         from u2v import vqm
         lo, mid, hi = vqm.params(100), vqm.params(394), vqm.params(2000)

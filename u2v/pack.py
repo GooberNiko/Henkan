@@ -492,11 +492,11 @@ def _growl_entry(ddb_f, sta_bytes, sta_item, real_snd_offset, delta_snd_offset):
         off = int(epr_info.split('=')[1], 16)
         frames.append(sta_bytes[off:off + struct.unpack_from('<I', sta_bytes, off + 4)[0]])
     a, b = vqm.pick_frames(len(frames))
-    eprs = []
-    for fr in frames[a:b]:
-        eprs.append(ddb_f.tell())
-        ddb_f.write(vqm.to_growl_frame(fr))
     fs, ch = struct.unpack_from('<IH', sta_bytes, real_snd_offset + 8)
+    eprs = []
+    for k, fr in enumerate(frames[a:b]):                  # timed from the start of the growl's own SND
+        eprs.append(ddb_f.tell())
+        ddb_f.write(vqm.to_growl_frame(fr, t=k * 256.0 / fs))
     first = (delta_snd_offset - 0x12) // 2 + 256 * a
     pcm = sta_bytes[real_snd_offset + 0x12 + 2 * first:real_snd_offset + 0x12 + 2 * (first + 256 * len(eprs))]
     n = len(pcm) // 2
