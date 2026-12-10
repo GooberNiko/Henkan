@@ -1,0 +1,116 @@
+"""Growl: the made growl rattles at half pitch, the growl units are written like stationaries, and the VQM
+block the packer adds reads back the way VOCALOID4 banks are read."""
+import csv
+import io
+import os
+import shutil
+import struct
+import tempfile
+import unittest
+
+import numpy as np
+
+from u2v import audio, dbtool_io, growl, pack
+
+SR = 44100
+
+
+def vowel(f0=130.0, dur=0.8):
+    t = np.arange(int(dur * SR)) / SR
+    x = sum(np.sin(2 * np.pi * f0 * h * t) / h for h in range(1, 25) if f0 * h < 8000)
+    return (0.3 * x / np.abs(x).max()).astype(np.float32)
+
+
+def half_vs_whole(x, f0):
+    X = np.abs(np.fft.rfft(x * np.hanning(len(x))))
+    f = np.fft.rfftfreq(len(x), 1 / SR)
+
+    def band(c):
+        return X[(f > c * 0.95) & (f < c * 1.05)].max()
+    return 20 * np.log10(np.mean([band(f0 * (k + 0.5)) for k in range(6)]) /
+                         np.mean([band(f0 * (k + 1)) for k in range(6)]))
+
+
+class TestGrowlify(unittest.TestCase):
+    def test_half_pitch_rattle_same_loudness(self):
+        x = vowel()
+        y = growl.growlify(x, SR, 130.0)
+        self.assertGreater(half_vs_whole(y, 130.0) - half_vs_whole(x, 130.0), 12)
+        self.assertLess(abs(20 * np.log10(np.std(y) / np.std(x))), 1.0)
+        self.assertLessEqual(np.abs(y).max(), 0.95 + 1e-6)
+
+    def test_shift_pitch(self):
+        y = growl.shift_pitch(vowel(), 12)
+        _ts, f0 = audio.f0_track(y, SR, 0, len(y) / SR)
+        self.assertAlmostEqual(float(np.median(f0)), 260.0, delta=6)
+
+
+class TestAddGrowl(unittest.TestCase):
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        x = np.concatenate([np.zeros(int(0.2 * SR), np.float32), vowel(), np.zeros(int(0.2 * SR), np.float32)])
+        audio.write_wav(os.path.join(self.d, 'g00_00001.wav'), x, SR)
+        dbtool_io.write_seg(os.path.join(self.d, 'g00_00001.seg'),
+                            [('Sil', 0.0, 0.25), ('a', 0.25, 0.95), ('Sil', 0.95, len(x) / SR)], stationaries=True)
+        with open(os.path.join(self.d, 'manifest.csv'), 'w', encoding='utf-8-sig', newline='') as f:
+            w = csv.writer(f)
+            w.writerow(['file', 'kind', 'unit', 'group', 'utau_alias', 'utau_wav', 'f0_hz', 'boundary_detected',
+                        'derived'])
+            w.writerow(['g00_00001', 'stationary', 'a', 'main', 'a', 'a.wav', '130.0', '', ''])
+        with open(os.path.join(self.d, 'dictionary.txt'), 'w', encoding='latin-1', newline='\r\n') as f:
+            f.write('# written by Henkan\n\nphonetic_group(name="Vowels", voiced=true):\n\ta\n\n'
+                    'phonetic_group(name="Silence", voiced=false):\n\tSil\n')
+
+    def tearDown(self):
+        shutil.rmtree(self.d, ignore_errors=True)
+
+    def test_units_dictionary_manifest(self):
+        n = growl.add_growl(self.d, log=lambda s: None)
+        self.assertEqual(n, 3)
+        self.assertTrue(growl.has_growl(self.d))
+        d = dbtool_io.load_dictionary(os.path.join(self.d, 'dictionary.txt'))
+        self.assertTrue(d.voiced[growl.GWL])
+        self.assertEqual(d.groups[growl.GWL], 'Vowels')
+        self.assertEqual(dbtool_io.validate_folder(self.d, d), [])
+        rows = list(csv.DictReader(open(os.path.join(self.d, 'manifest.csv'), encoding='utf-8-sig')))
+        hz = [float(r['f0_hz']) for r in rows if r['unit'] == growl.GWL]
+        self.assertEqual(len(hz), 3)
+        self.assertTrue(hz[0] < 130 < hz[2])
+        # again: replaced, not doubled
+        growl.add_growl(self.d, log=lambda s: None)
+        rows = list(csv.DictReader(open(os.path.join(self.d, 'manifest.csv'), encoding='utf-8-sig')))
+        self.assertEqual(sum(r['unit'] == growl.GWL for r in rows), 3)
+        self.assertEqual(open(os.path.join(self.d, 'dictionary.txt'), encoding='latin-1').read().count('\tgwl'), 1)
+
+    def test_bad_source(self):
+        with self.assertRaises(ValueError):
+            growl.add_growl(self.d, 'mp3:nope', log=lambda s: None)
+
+
+class TestVQM(unittest.TestCase):
+    def tree(self):
+        dbv = b'\x00' * 8 + b'DBV ' + struct.pack('<IQI', 0x10, 1, 4)
+        return b'PHDC-ish' + dbv + b'...stationary, articulation...' + pack._str('voice')
+
+    def test_add_and_read_back(self):
+        ents = [{'duration': 0.4179, 'hz': 130.0 * k, 'cents': -2100.0 + 700 * k, 'dynamics': 0.6, 'tempo': 90.0,
+                 'epr': [1000 * k + 8 * i for i in range(5)], 'fs': 44100, 'samples': 1280, 'snd': 5000 * k}
+                for k in (1, 2)]
+        out = pack.add_vqm(self.tree(), ents)
+        self.assertTrue(out.endswith(pack._str('voice')))
+        dbv = out.find(b'\x00' * 8 + b'DBV ')
+        self.assertEqual(struct.unpack_from('<I', out, dbv + 24)[0], 5)
+        m = pack.DDIModel(out)
+        m.ddi_data = io.BytesIO(out)
+        m.ddi_data.seek(out.find(b'\xff' * 8 + b'VQM '))
+        v = m.read_vqm()
+        self.assertEqual(sorted(v), [0, 1])
+        self.assertAlmostEqual(v[1]['pitch1'], 260.0, places=3)
+        self.assertEqual(len(v[0]['epr']), 5)
+        self.assertTrue(v[1]['snd'].endswith('_%08x' % 1280))
+        with self.assertRaises(pack.PackError):
+            pack.add_vqm(out, ents)                   # only one growl block
+
+
+if __name__ == '__main__':
+    unittest.main()

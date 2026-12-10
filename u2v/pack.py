@@ -460,12 +460,62 @@ class DDIModel:
             assert self.ddi_data.read(0x10) == b'\xff' * 0x10
             vqmp_idx = int(_read_str(self.ddi_data))
             vqm_data[vqmp_idx] = vqmp_data
-            assert _read_str(self.ddi_data) == 'GROWL'
-            assert _read_str(self.ddi_data) == 'vqm'
+        # the names close the whole block, after every VQMp (a bank with 3 growls has them once)
+        assert _read_str(self.ddi_data) == 'GROWL'
+        assert _read_str(self.ddi_data) == 'vqm'
         return vqm_data
 
 class PackError(RuntimeError):
     pass
+
+
+# ------------------------------------------------------------------ growl (VQM)
+GROWL_PHONEME = 'gwl'      # u2v.growl writes the growl sounds as held notes of this phoneme
+
+
+def _u32(v):
+    return struct.pack('<I', v)
+
+
+def _str(t):
+    b = t.encode('latin-1')
+    return _u32(len(b)) + b
+
+
+def vqm_block(entries):
+    """The DDI's growl block (VQM), as VOCALOID4 banks have it: one VQMp per growl sound, each pointing at
+    its EpR frames and its own SND chunk in the DDB. entries: dicts with duration, hz, cents, dynamics,
+    tempo, epr (DDB offsets), fs, samples, snd (DDB offset of the SND chunk)."""
+    out = b'\xff' * 8 + b'VQM ' + _u32(0) + _u32(1) + _u32(0) + _u32(1)
+    out += b'\xff' * 8 + b'VQMu' + _u32(0) + _u32(1) + _u32(0) + _u32(len(entries)) + _u32(len(entries))
+    for i, e in enumerate(entries):
+        out += b'\xff' * 8 + b'VQMp' + _u32(0) + _u32(0) + _u32(1)
+        out += struct.pack('<d', e['duration']) + struct.pack('<H', 1)
+        out += struct.pack('<5f', e['hz'], e['cents'], 0.0, e['dynamics'], e['tempo'])
+        out += _u32(0) + b'\xff' * 4 + _u32(len(e['epr']))
+        out += b''.join(struct.pack('<Q', o) for o in e['epr'])
+        out += _u32(e['fs']) + b'\x01\x00' + _u32(e['samples']) + struct.pack('<Q', e['snd'])
+        out += b'\xff' * 16 + _str(str(i))
+    return out + _str('GROWL') + _str('vqm')
+
+
+def add_vqm(ddi, entries):
+    """Insert a VQM block into DDI bytes (a DBTool .tree has none): just before the closing "voice" name of
+    the DBV block, whose child count goes up by one."""
+    ddi = bytearray(ddi)
+    if ddi.find(b'\xff' * 8 + b'VQM ') >= 0:
+        raise PackError('the DB already has a growl block')
+    tail = _str('voice')
+    if not bytes(ddi).endswith(tail):
+        raise PackError('unexpected end of the .tree (no closing "voice"): cannot add growl')
+    dbv = bytes(ddi).find(b'\x00' * 8 + b'DBV ')
+    if dbv < 0:
+        raise PackError('no DBV block in the .tree: cannot add growl')
+    count_at = dbv + 8 + 4 + 4 + 8
+    n = struct.unpack_from('<I', ddi, count_at)[0]
+    struct.pack_into('<I', ddi, count_at, n + 1)
+    at = len(ddi) - len(tail)
+    return bytes(ddi[:at]) + vqm_block(entries) + bytes(ddi[at:])
 
 
 def pack_db(db_path, dst_dir=None, log=print, progress=None):
@@ -553,9 +603,11 @@ def pack_db(db_path, dst_dir=None, log=print, progress=None):
                     ddi_data.write(ddb_snd_offset.to_bytes(8, byteorder='little'))
                     ddi_data.write((ddb_snd_offset + offset2_delta).to_bytes(8, byteorder='little'))
                     tick()
+        growls = []
         for sta_info in model.sta_data.values():
             phoneme = sta_info['phoneme']
             for sta_idx, sta_item in sta_info['stap'].items():
+                ddb_eprs = []
                 sta_file = os.path.join(singer_path, 'voice', 'stationary', 'normal',
                                         escape_filename(phoneme), escape_filename(str(sta_idx)))
                 if not os.path.exists(sta_file):
@@ -574,6 +626,7 @@ def pack_db(db_path, dst_dir=None, log=print, progress=None):
                         ddb_f.write(sta_bytes[epr_offset:epr_offset + frm_len])
                         ddi_data.seek(ddi_epr_pos)
                         ddi_data.write(ddb_epr_offset.to_bytes(8, byteorder='little'))
+                        ddb_eprs.append(ddb_epr_offset)
                     ddi_snd_pos, snd_name = sta_item['snd'].split('=')
                     snd_offset, _snd_id = snd_name.split('_')
                     ddi_snd_pos, snd_offset = int(ddi_snd_pos, 16), int(snd_offset, 16)
@@ -588,9 +641,30 @@ def pack_db(db_path, dst_dir=None, log=print, progress=None):
                     ddb_f.write(sta_bytes[real_snd_offset:snd_start])
                     ddi_data.seek(ddi_snd_pos)
                     ddi_data.write(ddb_snd_offset.to_bytes(8, byteorder='little'))
+                    if phoneme.split('#')[0] == GROWL_PHONEME and ddb_eprs:
+                        # a growl sound gets its own SND chunk holding exactly the analysed frames' samples
+                        fs, ch = struct.unpack_from('<IH', sta_bytes, real_snd_offset + 8)
+                        first = (delta_snd_offset - 0x12) // 2
+                        n = len(ddb_eprs) * 256
+                        pcm = sta_bytes[real_snd_offset + 0x12 + 2 * first:real_snd_offset + 0x12 + 2 * (first + n)]
+                        n = len(pcm) // 2
+                        chunk_at = ddb_f.tell()
+                        ddb_f.write(b'SND ' + _u32(0x12 + 2 * n) + _u32(fs) + struct.pack('<H', ch or 1) +
+                                    _u32(n) + pcm[:2 * n])
+                        cents = sta_item.get('pitch1', 0.0)
+                        growls.append({'duration': n / float(fs), 'hz': 440.0 * 2 ** (cents / 1200.0),
+                                       'cents': cents, 'dynamics': sta_item.get('dynamics', 0.6),
+                                       'tempo': sta_item.get('tempo', 90.0), 'epr': ddb_eprs, 'fs': fs,
+                                       'samples': n, 'snd': chunk_at})
                     tick()
+    out_ddi = bytes(ddi_data.getbuffer())
+    if growls:
+        growls.sort(key=lambda g: g['hz'])
+        out_ddi = add_vqm(out_ddi, growls)
+        log('growl: %d sound(s) for the GWL parameter (%s Hz)' % (
+            len(growls), ', '.join('%.0f' % g['hz'] for g in growls)))
     with open(ddi_path, 'wb') as f:
-        f.write(ddi_data.getbuffer())
+        f.write(out_ddi)
     log('packed: %s + %s' % (ddb_path, ddi_path))
     return ddb_path, ddi_path
 
