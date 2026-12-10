@@ -384,7 +384,7 @@ class App(tk.Tk):
         b.columnconfigure(3, weight=1)
         self.easy_checks = {}
         for r, (key, name) in enumerate((('dbtool', 'DBTool'), ('dict', 'Dictionary'), ('pkgs', 'Packages'),
-                                         ('editor', 'Editor'))):
+                                         ('runtime', 'VC++ 2008'), ('editor', 'Editor'))):
             ttk.Label(b, text=name, style='Easy.TLabel', width=11).grid(row=r, column=0, sticky='w', pady=2)
             lb = ttk.Label(b, style='Wait.TLabel', wraplength=560, justify='left')
             lb.grid(row=r, column=1, sticky='w')
@@ -483,6 +483,13 @@ class App(tk.Tk):
         ready &= self._easy_set('pkgs', not missing,
                                 'all installed' if not missing else 'missing: %s' % ', '.join(missing),
                                 self._easy_install_packages, 'Install')
+        if getattr(self, '_easy_vc', None) is None:              # the registry scan: once, not per keystroke
+            from u2v import setup_checks
+            self._easy_vc = setup_checks.vcredist_installed()
+        ready &= self._easy_set('runtime', self._easy_vc,
+                                'Microsoft Visual C++ 2008 runtime (x86) installed' if self._easy_vc else
+                                'Microsoft Visual C++ 2008 runtime (x86) missing: the DBTool cannot start '
+                                'without it.', self.open_setup, 'Run Setup')
         if not getattr(self, '_easy_eds', None):                 # the registry scan: once, not per keystroke
             self._easy_eds = self._editors()
         eds = self._easy_eds
@@ -516,6 +523,15 @@ class App(tk.Tk):
                           'Installing packages', done=lambda code: messagebox.showinfo(
                               'Packages', 'Installed. Close Henkan and open it again to use them.')
                           if code == 0 else None)
+
+    def open_setup(self):
+        """Henkan Setup (installer.py): installs the packages and the VC++ runtime, finds the devkit."""
+        pyw = os.path.join(os.path.dirname(sys.executable), 'pythonw.exe')
+        subprocess.Popen([pyw if os.path.isfile(pyw) else sys.executable, os.path.join(ROOT, 'installer.py')],
+                         cwd=ROOT)
+        self._easy_vc = None
+        messagebox.showinfo('Henkan Setup', 'Henkan Setup is open. When it says Henkan is ready, close Henkan '
+                            'and open it again.')
 
     def _easy_find_dbtool(self):
         self.pick_dbtool()

@@ -14,9 +14,15 @@ if not defined PYW goto nopython
 rem the Microsoft Store's "python" stand-in is on PATH even with no Python installed
 %PY% -c "import sys" >nul 2>nul || goto nopython
 
-rem Henkan's packages; installed here on first run, so nobody has to type pip.
-%PY% -c "import numpy, tkinter" >nul 2>nul && goto run
-echo Henkan's Python packages are missing: installing them now (one time only)...
+rem Henkan's packages (all of them: numpy for converting, pywinauto + pywin32 for building). Missing
+rem ones open Henkan Setup, which installs them and the rest of what Henkan needs.
+%PY% -c "import numpy, tkinter, pywinauto, win32gui" >nul 2>nul && goto run
+echo Henkan's Python packages are missing: opening Henkan Setup (one time only)...
+%PY% -c "import tkinter" >nul 2>nul || goto pipdirect
+start "" %PYW% installer.py
+exit /b 0
+
+:pipdirect
 %PY% -m pip install -r requirements.txt
 if errorlevel 1 goto nopip
 

@@ -40,9 +40,12 @@ click "Add Articulations" 790 times with your own human finger.
 
 1. Download the [latest release](https://github.com/GooberNiko/Henkan/releases/latest) and unzip it
    **inside your devkit folder** (next to `VocaloidDBTool3.exe`).
-2. Have [Python 3](https://www.python.org/downloads/) (tick **Add python.exe to PATH** in the installer).
-3. Double-click **`Henkan GUI.bat`**. The first time, it installs what Henkan needs from `requirements.txt` by
-   itself.
+2. Double-click **`Install Henkan.bat`**. No Python? It offers to install it for you (python.org, just for
+   your user, no admin). Then **Henkan Setup** opens: it checks everything and **Install everything that is
+   missing** gets the Python packages, the Microsoft Visual C++ 2008 runtime the DBTool needs, finds your
+   devkit and makes Desktop / Start menu shortcuts. The one thing it can't download is Yamaha's devkit
+   (press **Find it…** next to it).
+3. Double-click **`Henkan GUI.bat`** (or the new **Henkan** shortcut).
 4. On the **★ Easy** tab: **Choose folder…** (your UTAU bank), check that step 2 is all green ✔, then press
    **▶ Make my voicebank**. Go make a sandwich. 🥪 (It takes a few minutes. The DBTool runs in the
    background on a hidden desktop and clicks itself, so you can keep using the PC. If it gets stuck back
@@ -250,6 +253,9 @@ vowel (`[kh Q@]` is the bank's `[kh Q]`, and a held `Q@` holds `Q`), and ends in
 `aa r` glide spliced into its `er t`; before a vowel, into `r aa`). The report counts them as `rhotic`.
 
 ## 🧰 Requirements
+
+`Install Henkan.bat` / Henkan Setup sorts all of this out (`python installer.py --check` lists what is there
+and what is missing, `--yes` installs it without the window):
 
 - Windows (the DBTool is a Windows program; `convert` alone runs anywhere)
 - Python 3.10+
