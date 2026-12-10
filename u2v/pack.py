@@ -482,6 +482,32 @@ def _str(t):
     return _u32(len(b)) + b
 
 
+def _growl_entry(ddb_f, sta_bytes, sta_item, real_snd_offset, delta_snd_offset):
+    """Write one growl sound's VQM data into the DDB: its frames converted to growl frames (u2v.vqm: the
+    editor crashes on ordinary ones), at most vqm.MAX_FRAMES from the middle of the held sound, and an SND
+    chunk holding exactly those frames' samples. Returns the VQMp entry."""
+    from . import vqm
+    frames = []
+    for epr_info in sta_item['epr']:
+        off = int(epr_info.split('=')[1], 16)
+        frames.append(sta_bytes[off:off + struct.unpack_from('<I', sta_bytes, off + 4)[0]])
+    a, b = vqm.pick_frames(len(frames))
+    eprs = []
+    for fr in frames[a:b]:
+        eprs.append(ddb_f.tell())
+        ddb_f.write(vqm.to_growl_frame(fr))
+    fs, ch = struct.unpack_from('<IH', sta_bytes, real_snd_offset + 8)
+    first = (delta_snd_offset - 0x12) // 2 + 256 * a
+    pcm = sta_bytes[real_snd_offset + 0x12 + 2 * first:real_snd_offset + 0x12 + 2 * (first + 256 * len(eprs))]
+    n = len(pcm) // 2
+    chunk_at = ddb_f.tell()
+    ddb_f.write(b'SND ' + _u32(0x12 + 2 * n) + _u32(fs) + struct.pack('<H', ch or 1) + _u32(n) + pcm[:2 * n])
+    cents = sta_item.get('pitch1', 0.0)
+    return {'duration': n / float(fs), 'hz': 440.0 * 2 ** (cents / 1200.0), 'cents': cents,
+            'dynamics': sta_item.get('dynamics', 0.6), 'tempo': sta_item.get('tempo', 90.0), 'epr': eprs,
+            'fs': fs, 'samples': n, 'snd': chunk_at}
+
+
 def vqm_block(entries):
     """The DDI's growl block (VQM), as VOCALOID4 banks have it: one VQMp per growl sound, each pointing at
     its EpR frames and its own SND chunk in the DDB. entries: dicts with duration, hz, cents, dynamics,
@@ -642,20 +668,8 @@ def pack_db(db_path, dst_dir=None, log=print, progress=None):
                     ddi_data.seek(ddi_snd_pos)
                     ddi_data.write(ddb_snd_offset.to_bytes(8, byteorder='little'))
                     if phoneme.split('#')[0] == GROWL_PHONEME and ddb_eprs:
-                        # a growl sound gets its own SND chunk holding exactly the analysed frames' samples
-                        fs, ch = struct.unpack_from('<IH', sta_bytes, real_snd_offset + 8)
-                        first = (delta_snd_offset - 0x12) // 2
-                        n = len(ddb_eprs) * 256
-                        pcm = sta_bytes[real_snd_offset + 0x12 + 2 * first:real_snd_offset + 0x12 + 2 * (first + n)]
-                        n = len(pcm) // 2
-                        chunk_at = ddb_f.tell()
-                        ddb_f.write(b'SND ' + _u32(0x12 + 2 * n) + _u32(fs) + struct.pack('<H', ch or 1) +
-                                    _u32(n) + pcm[:2 * n])
-                        cents = sta_item.get('pitch1', 0.0)
-                        growls.append({'duration': n / float(fs), 'hz': 440.0 * 2 ** (cents / 1200.0),
-                                       'cents': cents, 'dynamics': sta_item.get('dynamics', 0.6),
-                                       'tempo': sta_item.get('tempo', 90.0), 'epr': ddb_eprs, 'fs': fs,
-                                       'samples': n, 'snd': chunk_at})
+                        growls.append(_growl_entry(ddb_f, sta_bytes, sta_item, real_snd_offset,
+                                                   delta_snd_offset))
                     tick()
     out_ddi = bytes(ddi_data.getbuffer())
     if growls:

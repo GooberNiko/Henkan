@@ -114,3 +114,57 @@ class TestVQM(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TestGrowlFrames(unittest.TestCase):
+    """Ordinary FRM2 frames -> the growl frame layout VOCALOID4's VQM block needs."""
+
+    def ordinary(self, f0=130.0, n=350, cents=True):
+        k = np.arange(1, n + 1)
+        freq = np.where(k * f0 < 22050, k * f0, 0).astype('<f4')
+        amp = np.where(freq > 0, -20 - 0.004 * freq, 1e4).astype('<f4')
+        phase = np.zeros(n, '<f4')
+        pitch = 1200 * np.log2(f0 / 440.0) if cents else f0
+        tail = struct.pack('<f', pitch) + b'ENV ' + struct.pack('<I', 8) + b'\0' * 64
+        head = bytearray(b'FRM2' + b'\0' * 28)
+        struct.pack_into('<IIII', head, 16, 0, 0x80EC2207, 32, n)
+        out = bytearray(bytes(head) + freq.tobytes() + amp.tobytes() + phase.tobytes() + tail)
+        struct.pack_into('<I', out, 4, len(out))
+        return bytes(out)
+
+    def test_layout(self):
+        from u2v import vqm
+        g = vqm.to_growl_frame(self.ordinary())
+        self.assertEqual(g[:4], b'FRM2')
+        self.assertEqual(struct.unpack_from('<I', g, 4)[0], len(g))
+        self.assertEqual(struct.unpack_from('<II', g, 20), (vqm.GROWL_FLAGS, 0))
+        n = struct.unpack_from('<I', g, 28)[0]
+        t = 32 + 12 * n
+        self.assertAlmostEqual(struct.unpack_from('<f', g, t)[0], 130.0, delta=0.5)    # cents -> Hz
+        self.assertEqual(struct.unpack_from('<I', g, t + 4)[0], 0x001FFFFF)
+        self.assertEqual(struct.unpack_from('<I', g, t + 4 + 548)[0], 0x08010A00)
+        e1 = t + 4 + 554
+        self.assertEqual(g[e1:e1 + 4], b'ENV ')
+        s1 = struct.unpack_from('<I', g, e1 + 4)[0]
+        ver, typ, dlen = struct.unpack_from('<HHI', g, e1 + 8)
+        self.assertEqual((ver, typ), (2, 386))
+        harmonics = int(22050 // 130.0)
+        self.assertEqual(dlen // 8, harmonics + 2)
+        e2 = e1 + s1
+        self.assertEqual(struct.unpack_from('<HHI', g, e2 + 8)[2] // 8, 38)
+        self.assertEqual(e2 + struct.unpack_from('<I', g, e2 + 4)[0], len(g))
+
+    def test_params_follow_pitch_and_clamp(self):
+        from u2v import vqm
+        lo, mid, hi = vqm.params(100), vqm.params(394), vqm.params(2000)
+        self.assertEqual(lo, vqm.params(293))
+        self.assertAlmostEqual(mid[6], -10.741, places=3)
+        self.assertEqual(hi, vqm.params(521))
+        self.assertEqual(lo[4], 1.0)
+
+    def test_pick_frames(self):
+        from u2v import vqm
+        self.assertEqual(vqm.pick_frames(50), (0, 50))
+        a, b = vqm.pick_frames(181)
+        self.assertEqual(b - a, vqm.MAX_FRAMES)
+        self.assertEqual(a, (181 - vqm.MAX_FRAMES) // 2)
