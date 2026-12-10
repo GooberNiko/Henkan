@@ -234,6 +234,60 @@ into proper diphones, gaps V2 lyrics would hit get closest-sound stand-ins (the 
 many), and the big `.ddb` is linked, not copied. Growl and triphones don't exist in V2, so those
 stay out. Close VOCALOID2 before installing or uninstalling.
 
+## 🔧 Fixer Upper (find what went wrong, fix it, rebuild)
+
+After a build, press **🔧 Fixer Upper** (Easy tab, or *Check* on the Build tab). It reads three things
+at once: the converted folder, the singer DB the devkit's DBTool built from it (its pitch analysis,
+frame by frame), and your original UTAU recordings. Then it lists every problem it can find:
+
+| Problem | What it means | Fix |
+|---|---|---|
+| Missing | a unit the DBTool silently left out of the DB | rebuild |
+| Octave / Pitch jumps | the DBTool heard the note an octave off, or its pitch wobbles all over | boost the unit and rebuild |
+| Mix-up | a unit whose vowel sounds like another one (`[t e]` cut from a `てぅ`) | take it from another recording |
+| Damage | the conversion made it worse than the recording (clipping, tone change) | restore it from the recording |
+| Clicks | hard cuts: sound snapping on out of digital silence, or jumps in a held vowel | soft fade / bridge |
+| Clipping, DC, Noise, Volume, Short loop | the usual audio sins | declip, DC filter, denoise, gain |
+
+**Check, fix & rebuild** repairs everything it can, builds a *new* DB next to the old one
+(`<Name>Fix`, so nothing you had is overwritten), checks it again and shows before → after.
+Every file it touched is kept in `_fixer_backup/`; **Undo fixes** puts them back.
+Borderline mix-ups are listed as "maybe: listen to it" and left alone.
+
+Command line:
+
+```bat
+:: check only
+python henkan.py fixup "C:\out\MyBank_seg" --db "C:\out\MyBank\MyBank"
+:: fix, build a new DB, check again
+python henkan.py fixup "C:\out\MyBank_seg" --db "C:\out\MyBank\MyBank" --fix --rebuild
+:: put the original files back
+python henkan.py fixup "C:\out\MyBank_seg" --undo
+```
+
+The report is written to `fixup_report.txt` (and `fixup.json`) in the converted folder.
+
+## 🐺 Growl (VOCALOID4's GWL parameter)
+
+VOCALOID4 banks keep their growl as a few growled sounds at different pitches; the editor's **GWL**
+slider blends them in. The DBTool can't make that part of a bank, so Henkan does: the growl sounds go
+through the DBTool like any held note, then **Pack** writes them into the bank's growl block, laid out
+exactly like a commercial V4 bank's.
+
+Where the growl comes from (Convert tab → Extras → **Growl for VOCALOID4**, or `--growl`):
+
+- `auto` — made from your bank's own held vowel: a half-pitch rattle locked to the voice's pitch,
+  flutter, a little drive and rasp. Same vowel, same pitch, same loudness, now angry.
+- `alias:<oto alias>` — a growl your bank recorded (e.g. `alias:a growl`).
+- `wav:<file>` — any growl recording of this singer.
+
+Each becomes three sounds (−5, 0, +5 semitones around the voice) so GWL works across the range. It
+only does something in VOCALOID4 (V2/V3 editors ignore it). No growl is taken from commercial banks:
+their voices aren't ours to hand out.
+
+Already converted? `python henkan.py growl "C:\out\MyBank_seg" [--source auto] [--amount 1.0]`, then build
+and pack again.
+
 ## 🇬🇧 English banks
 
 Arpasing and X-SAMPA-style banks (e.g. Kasane Teto English: `wE`, `e d`, `- skl`, `oU l-`) convert with
@@ -282,6 +336,9 @@ python henkan.py validate "C:\out\MyBank_seg"
 :: 4. pack it into a voicebank package (.ddb + .ddi + .vvd)
 python henkan.py pack "C:\out\MyBank\MyBank" --name "MyBank"
 
+:: 4b. optional: find and fix problems, into a new DB (see Fixer Upper)
+python henkan.py fixup "C:\out\MyBank_seg" --db "C:\out\MyBank\MyBank" --fix --rebuild
+
 :: 5. stage the install, then run the printed install.bat as administrator
 python henkan.py install "C:\out\package\<CompID>" --editor "C:\Program Files (x86)\VOCALOID4FE"
 ```
@@ -313,6 +370,7 @@ Useful `convert` options:
 | `--custom-extra "ALIAS=PH:GROUP[:end]"` | custom extra, repeatable: `cough=ch:UnvoicedPlosives`, `a R=hh:Breaths:end` (see Extras & transitions) |
 | `--list-unknown` | list aliases mapping to nothing (custom-extra candidates) and exit |
 | `--v-mode auto\|v\|b` | ヴ as its own `v` / `v'` (`auto`: when the bank recorded it) or as `b` / `b'` |
+| `--growl auto\|alias:A\|wav:F` | growl for VOCALOID4's GWL (see Growl) |
 | `--no-splice` | don't fake missing transitions |
 | `--no-fill` | don't relabel / mute / fade to fill missing units |
 | `--no-normalize` | keep each recording's own loudness |

@@ -7,6 +7,7 @@ singer DB, pack it, install it.
     python henkan.py build "<output folder>" "<DB folder>/<Name>" [--name "Singer"]
     python henkan.py pack "<DB folder>/<Name>" [--out <dir>] [--name Voice] [--compid ID]
     python henkan.py install <package> --editor "<editor folder>"
+    python henkan.py fixup "<output folder>" [--db "<DB folder>/<Name>"] [--fix] [--rebuild]
 
 The output folder holds <name>.wav/.trans/.seg/.as<N> files. Point the DBTool's
 "Segmentate Folder" (WavefilePath) at it, then run the DB build steps.
@@ -96,6 +97,9 @@ def main():
                         "e.g. --avoid \"g' i\" when one recorded unit renders badly")
     c.add_argument('--brighten', action='append', default=[], metavar='PH=DB',
                    help="lift the treble (above 2 kHz) of a phoneme by DB, e.g. --brighten o=3 for a dull o")
+    c.add_argument('--growl', default='none', metavar='auto|alias:A|wav:F|none',
+                   help='growl for VOCALOID4\'s GWL parameter: auto = made from the bank\'s held vowel, '
+                        'alias:<oto alias> = a growl the bank recorded, wav:<file> = a growl recording (default none)')
     c.add_argument('--no-extend-dict', action='store_true',
                    help="use the dictionary as is (don't add b, b' and p\' to it)")
     v = sub.add_parser('validate', help='check an output folder the way the DBTool parses it')
@@ -128,6 +132,22 @@ def main():
     n.add_argument('--dev-ini', action='store_true',
                    help='VOCALOID4FE dev editor: register a DB_Dev.ini voice slot instead of files+registry')
     n.add_argument('--db', help='with --dev-ini: the loose built DB path (folder/Name) the slot points at')
+    g = sub.add_parser('growl', help='add growl (VOCALOID4 GWL) to a converted folder; build and pack again after')
+    g.add_argument('out', help='the converted folder')
+    g.add_argument('--source', default='auto', help='auto | alias:<oto alias> | wav:<file> (default auto)')
+    g.add_argument('--amount', type=float, default=1.0, help='how rough the made growl is, 0.3..1.5 (default 1)')
+    f = sub.add_parser('fixup', help='Fixer Upper: find (and fix) bugs, mix-ups and quality damage in a converted '
+                                     'folder and the singer DB built from it')
+    f.add_argument('out', help='the converted folder')
+    f.add_argument('--db', help='the built DB (folder/Name): also check what the DBTool made of every unit')
+    f.add_argument('--fix', action='store_true', help='fix what can be fixed (originals kept in _fixer_backup)')
+    f.add_argument('--rebuild', action='store_true', help='with --fix and --db: build a fixed DB next to the old '
+                                                        'one, then check it again')
+    f.add_argument('--undo', action='store_true', help='put the files the last --fix changed back')
+    f.add_argument('--dbtool', default=os.path.join(DEVKIT, 'VocaloidDBTool3.exe'))
+    f.add_argument('--language', default=None, choices=['Japanese', 'English', 'Spanish'])
+    f.add_argument('--show-dbtool', action='store_true')
+    f.add_argument('--no-source', action='store_true', help="don't compare units with the original recordings")
     d = sub.add_parser('compid', help="suggest or check a voicebank CompID (the bank's ID card)")
     d.add_argument('--lang', default='Japanese',
                    choices=['Japanese', 'Chinese', 'English', 'Korean', 'Spanish', 'Other'],
@@ -263,6 +283,19 @@ def main():
         print('DB built: %s%s' % (a.db, '' if not failed else ' (%d files not added)' % len(failed)))
         return 1 if failed else 0
 
+    if a.cmd == 'fixup':
+        return fixup(a)
+
+    if a.cmd == 'growl':
+        from u2v import fixer, growl as _growl
+        try:
+            _growl.add_growl(a.out, a.source, bank=fixer.bank_of(a.out), amount=a.amount)
+        except (ValueError, OSError) as ex:
+            print('error: %s' % ex)
+            return 1
+        print('growl added: build the DB again, then pack (the package gets the GWL data)')
+        return 0
+
     if a.cmd == 'convert':
         try:
             conv = convert.Converter(a.bank, a.out, a.lang, None, a.groups, a.keep, not a.no_derive,
@@ -293,6 +326,13 @@ def main():
         conv.use_dictionary(dbtool_io.load_dictionary(dpath), extend=not a.no_extend_dict)
         print('dictionary: %s (%d phonemes)' % (dpath, len(conv.dict.voiced)))
         conv.run()
+        save_convert_args(a.out, sys.argv[sys.argv.index('convert') + 1:])
+        if a.growl and a.growl != 'none':
+            from u2v import growl as _growl
+            try:
+                _growl.add_growl(a.out, a.growl, bank=a.bank)
+            except (ValueError, OSError) as ex:
+                print('warning: no growl: %s' % ex)
         errs = dbtool_io.validate_folder(a.out, conv.dict_out)
         print('validation: %s' % ('OK' if not errs else '%d problems' % len(errs)))
         for e in errs[:30]:
@@ -314,6 +354,127 @@ def main():
         print(e)
     print('OK' if not errs else '%d problems' % len(errs))
     return 1 if errs else 0
+
+
+ARGS_FILE = 'henkan_args.json'
+
+
+def save_convert_args(out, argv):
+    """Remember how a folder was converted, so the Fixer Upper can convert it again the same way."""
+    import json
+    try:
+        with open(os.path.join(out, ARGS_FILE), 'w', encoding='utf-8') as fh:
+            json.dump({'convert': argv}, fh, ensure_ascii=False, indent=1)
+    except OSError:
+        pass
+
+
+def _free_db(db):
+    """<db>Fix, <db>Fix2 ... next to db: a name the DBTool can take that is not built yet."""
+    folder, name = os.path.split(os.path.abspath(db))
+    parent = os.path.dirname(folder)
+    for k in range(1, 100):
+        n = '%sFix%s' % (name, '' if k == 1 else k)
+        cand = os.path.join(parent, n, n)
+        if not os.path.exists(cand + '.tree') and not os.path.exists(os.path.dirname(cand)):
+            return cand
+    raise RuntimeError('no free DB name next to %s' % db)
+
+
+def _reconvert(out, avoid):
+    """Convert the folder again with its saved options plus --avoid for each unit. False if the options
+    were not saved (a folder converted before the Fixer Upper existed)."""
+    import json
+    import subprocess
+    try:
+        with open(os.path.join(out, ARGS_FILE), encoding='utf-8') as fh:
+            argv = json.load(fh)['convert']
+    except (OSError, ValueError, KeyError):
+        return False
+    old = [argv[i + 1] for i, x in enumerate(argv[:-1]) if x == '--avoid']
+    argv = list(argv)
+    for u in avoid:
+        if u not in old:
+            argv += ['--avoid', u]
+    print('converting again without those recordings: %s' % ', '.join('[%s]' % u for u in avoid))
+    r = subprocess.run([sys.executable, os.path.abspath(__file__), 'convert'] + argv)
+    return r.returncode == 0
+
+
+def fixup(a):
+    from u2v import fixer
+    out = a.out
+    if not os.path.exists(os.path.join(out, 'manifest.csv')):
+        print('error: %s is not a converted folder (no manifest.csv): convert the bank first' % out)
+        return 2
+    if a.undo:
+        n = fixer.restore_backup(out)
+        print('undone: %d file(s) back as they were converted' % n if n else 'nothing to undo')
+        return 0
+    findings = fixer.diagnose(out, a.db, compare_source=not a.no_source)
+    fixer.save_report(findings, out, a.db)
+    print(fixer.report_text(findings, out, a.db))
+    print('report: %s' % os.path.join(out, fixer.REPORT_TXT))
+    if not a.fix:
+        return 0
+    if not findings:
+        print('nothing to fix')
+        return 0
+    print('\n>>> fixing')
+    avoid = sorted({f.unit for f in findings if f.fix == 'avoid'})
+    if avoid:
+        if _reconvert(out, avoid):
+            # file numbers change when converting again: look again, then fix what is left
+            print('checking the new conversion')
+            again = fixer.diagnose(out, None, log=lambda s: None, compare_source=not a.no_source)
+            carry = [f for f in findings if f.kind in ('octave', 'pitch-jumps')]
+            findings = [f for f in again if f.fix != 'avoid'] + _remap(carry, out)
+        else:
+            print('(this folder was converted before Henkan remembered its options: convert it again once, '
+                  'or add --avoid %s to the convert step)' % ' --avoid '.join('"%s"' % u for u in avoid))
+    done = fixer.apply_fixes(out, findings)
+    print('fixed %d file(s)%s' % (done['files'], '; originals in %s' % os.path.join(out, fixer.BACKUP)
+                                   if done['files'] else ''))
+    if not a.rebuild:
+        return 0
+    if not a.db:
+        print('error: --rebuild needs --db (the DB to rebuild next to)')
+        return 2
+    from u2v import dbtool_build
+    new = _free_db(a.db)
+    lang = a.language or ('English' if dbtool_io.dictionary_language(os.path.join(out, 'dictionary.txt')) == 'en'
+                          else 'Japanese')
+    print('\n>>> building the fixed DB: %s' % new)
+    try:
+        failed = dbtool_build.build(a.dbtool, out, new, os.path.basename(new), language=lang,
+                                    hidden=not a.show_dbtool)
+    except dbtool_build.DBToolError as ex:
+        print('error: %s' % ex)
+        return 1
+    print('\n>>> checking the fixed DB')
+    after = fixer.diagnose(out, new, compare_source=not a.no_source)
+    fixer.save_report(after, out, new)
+    b, c = fixer.summary(findings), fixer.summary(after)
+    print('\nbefore -> after:')
+    for k in fixer.ORDER:
+        if b.get(k) or c.get(k):
+            print('  %-28s %3d -> %d' % (fixer.KINDS[k][0], b.get(k, 0), c.get(k, 0)))
+    print('fixed DB: %s%s' % (new, '' if not failed else ' (%d files not added)' % len(failed)))
+    return 0
+
+
+def _remap(findings, out):
+    """DB findings name files of the old conversion: point them at the files that now hold the same unit."""
+    from u2v import fixer
+    by_unit = {}
+    for r in fixer.read_manifest(out):
+        by_unit.setdefault(r['unit'], r['file'])
+    res = []
+    for f in findings:
+        if f.unit in by_unit:
+            f.file = by_unit[f.unit]
+            res.append(f)
+    return res
 
 
 if __name__ == '__main__':

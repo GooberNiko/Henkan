@@ -26,7 +26,7 @@ sys.path.insert(0, ROOT)
 
 
 SAVED = ('bank', 'out', 'dict', 'lang', 'colors', 'keep', 'splice', 'fill', 'normalize', 'derive', 'extend_dict',
-         'extras', 'evec_map', 'evec_phonemes', 'custom_extras', 'evec_vowels', 'v_mode',
+         'extras', 'evec_map', 'evec_phonemes', 'custom_extras', 'evec_vowels', 'v_mode', 'growl_on', 'growl_src',
          'merge_groups', 'brighten', 'avoid', 'db_name', 'db_path', 'db_lang', 'dbtool', 'dbtool_hidden',
          'pkg_db', 'pkg_name', 'pkg_compid', 'pkg_out', 'pkg_editor', 'pkg_dest', 'pkg_devini',
          'v3v2_name', 'v3v2_lang', 'sections', 'geometry', 'tab')
@@ -202,6 +202,7 @@ class App(tk.Tk):
                       extend_dict=B(value=True), merge_groups=B(value=False), extras=B(value=True),
                       brighten=S(), avoid=S(), evec_map=S(), evec_phonemes=S(),
                       custom_extras=S(), evec_vowels=B(value=False), v_mode=S(value=V_MODE_LABELS[0]),
+                      growl_on=B(value=False), growl_src=S(value='auto'),
                       sections=S(value='extras'), geometry=S(), tab=S(value='0'),
                       db_name=S(), db_path=S(), db_lang=S(value='Japanese'),
                       pkg_db=S(), pkg_name=S(), pkg_compid=S(), pkg_out=S(), pkg_editor=S(),
@@ -418,9 +419,14 @@ class App(tk.Tk):
         self.easy_editor = ttk.Combobox(b, textvariable=self.v['pkg_editor'], width=60, state='readonly')
         self.easy_editor.grid(row=0, column=1, sticky='w')
         self.easy_editor.bind('<<ComboboxSelected>>', lambda _e: self._easy_check())
-        self.easy_install = ttk.Button(b, text='Install', style='Accent.TButton', command=self.easy_do_install,
+        ib = ttk.Frame(b)
+        ib.grid(row=1, column=0, columnspan=3, sticky='w', pady=(8, 0))
+        self.easy_install = ttk.Button(ib, text='Install', style='Accent.TButton', command=self.easy_do_install,
                                        state='disabled')
-        self.easy_install.grid(row=1, column=0, columnspan=2, sticky='w', pady=(8, 0))
+        self.easy_install.pack(side='left')
+        self.easy_fixer = ttk.Button(ib, text='🔧  Fixer Upper', command=lambda: self.fixer_check(easy=True),
+                                     state='disabled')
+        self.easy_fixer.pack(side='left', padx=8)
         self.easy_done = tk.StringVar(value='Make the voicebank first (step 3). Windows asks for permission '
                                             'when you install.')
         ttk.Label(b, textvariable=self.easy_done, style='Hint.TLabel', wraplength=640, justify='left').grid(
@@ -564,6 +570,7 @@ class App(tk.Tk):
         for key in self.easy_marks:
             self._easy_mark(key, 'todo')
         self.easy_install.configure(state='disabled')
+        self.easy_fixer.configure(state='disabled')
         self.easy_done.set('Working… you can keep using the PC.')
         self._easy_next('convert')
 
@@ -596,8 +603,9 @@ class App(tk.Tk):
         self._easy_run = None
         self._easy_check()
         self.easy_install.configure(state='normal')
+        self.easy_fixer.configure(state='normal')
         self.easy_done.set('Your voicebank "%s" is ready. Press Install, then press Yes on the Windows '
-                           'prompt.' % self.v['pkg_name'].get())
+                           'prompt. Something sounds off? Fixer Upper finds and fixes it.' % self.v['pkg_name'].get())
         self.log('Voicebank ready: %s\n' % self.package_dir(), 'ok')
 
     def step_ended(self, code):
@@ -741,6 +749,11 @@ class App(tk.Tk):
         self._hint(s, 2, 'Any sound in the bank as a phoneme of your own: breaths, a rolled r, a laugh …\n'
                          'An alias that starts with a vowel keeps its recorded transition, so a R, i R … → hh\n'
                          'gives every vowel its own way in. Edit… shows which transitions are recorded.')
+        ttk.Checkbutton(s, text='Growl for VOCALOID4 (the GWL parameter)', variable=self.v['growl_on']).grid(
+            row=3, column=0, columnspan=3, sticky='w', pady=(8, 0))
+        self._row(s, 4, 'Growl from', self.v['growl_src'], self._pick_growl_wav, width=30, browse_text='Recording…')
+        self._hint(s, 5, 'auto = made from the bank\'s own held vowel (a phase-locked half-pitch rattle)\n'
+                         'alias:<oto alias> = a growl the bank recorded  ·  wav:<file> = any growl of this singer')
 
         s = self._section(r, 4, 'colours', 'Voice colours (EVEC)').body
         s.columnconfigure(1, weight=1)
@@ -774,7 +787,7 @@ class App(tk.Tk):
                                                                                        'report.txt'))).pack(side='left')
         ttk.Button(b, text='Open folder', command=lambda: self.open_file(self.v['out'].get())).pack(side='left', padx=6)
 
-        for k in ('splice', 'fill', 'normalize', 'derive', 'extend_dict', 'merge_groups', 'extras', 'custom_extras', 'evec_map', 'evec_vowels', 'evec_phonemes', 'colors', 'brighten', 'avoid'):
+        for k in ('splice', 'fill', 'normalize', 'derive', 'extend_dict', 'merge_groups', 'extras', 'custom_extras', 'evec_map', 'evec_vowels', 'evec_phonemes', 'colors', 'brighten', 'avoid', 'growl_on', 'growl_src'):
             self.v[k].trace_add('write', lambda *_a: self._summaries())
         self._summaries()
         return f
@@ -797,8 +810,9 @@ class App(tk.Tk):
             phs = sorted({ph for ph, _v, _g in _SelS.parse_custom_extras(v['custom_extras'].get()).values()})
         except ValueError:
             phs = ['?']
-        self.sections['extras'].summary.set('vowel endings %s · %s' % (
-            'on' if v['extras'].get() else 'off', ', '.join(phs) if phs else 'no custom extras'))
+        self.sections['extras'].summary.set('vowel endings %s · %s · growl %s' % (
+            'on' if v['extras'].get() else 'off', ', '.join(phs) if phs else 'no custom extras',
+            (v['growl_src'].get().split(':')[0] or 'auto') if v['growl_on'].get() else 'off'))
         n_col = len(getattr(self, 'color_rows', []) or [])
         col = '%s' % v['colors'].get()
         if v['evec_vowels'].get():
@@ -845,6 +859,19 @@ class App(tk.Tk):
         b.grid(row=3, column=0, sticky='w')
         ttk.Button(b, text='Build DB', style='Accent.TButton', command=self.build).pack(side='left')
         ttk.Button(b, text='Convert + Build', command=lambda: self.convert(then=self.build)).pack(side='left', padx=6)
+        g = self._group(f, 4, '🔧  Fixer Upper')
+        g.columnconfigure(0, weight=1)
+        ttk.Label(g, text='Reads what the DBTool made of every unit (missing units, buzzing octave errors, unstable '
+                          'pitch), listens for mix-ups (a vowel that sounds like another), clicks, clipping, noise and '
+                          'volume jumps, and compares each unit with the recording it came from. Then fixes what it '
+                          'can and builds a fixed DB next to this one.', style='Hint.TLabel', wraplength=760,
+                  justify='left').grid(row=0, column=0, columnspan=3, sticky='w')
+        fb = ttk.Frame(g)
+        fb.grid(row=1, column=0, sticky='w', pady=(6, 0))
+        ttk.Button(fb, text='Check', command=self.fixer_check).pack(side='left')
+        ttk.Button(fb, text='Check, fix & rebuild', style='Accent.TButton',
+                   command=self.fixer_fix).pack(side='left', padx=6)
+        ttk.Button(fb, text='Undo fixes', command=self.fixer_undo).pack(side='left')
         return f
 
     def _tab_pack(self, nb):
@@ -1600,6 +1627,12 @@ class App(tk.Tk):
             side='right')
         top.protocol('WM_DELETE_WINDOW', close)
 
+    def _pick_growl_wav(self):
+        f = filedialog.askopenfilename(title='A growl recording of this singer', filetypes=[('WAV', '*.wav')])
+        if f:
+            self.v['growl_src'].set('wav:' + f)
+            self.v['growl_on'].set(True)
+
     def _v_mode(self):
         return (self.v['v_mode'].get().split() or ['auto'])[0]
 
@@ -1654,6 +1687,11 @@ class App(tk.Tk):
             args += ['--evec-mode', 'vowels']
         if self._v_mode() != 'auto':
             args += ['--v-mode', self._v_mode()]
+        if v['growl_on'].get():
+            src = v['growl_src'].get().strip() or 'auto'
+            if not (src == 'auto' or src.startswith(('alias:', 'wav:'))):
+                raise ValueError('Growl from: "%s" should be auto, alias:<oto alias> or wav:<file>' % src)
+            args += ['--growl', src]
         for b in re.split(r'[,;\s]+', v['brighten'].get().strip()):
             if b:
                 if not re.fullmatch(r"[^=]+=-?\d+(\.\d+)?", b):
@@ -1753,6 +1791,122 @@ class App(tk.Tk):
         if not self.v['pkg_out'].get():
             self.v['pkg_out'].set(os.path.join(os.path.dirname(db), 'package'))
         self.log('Next: ③ Pack & Install packs %s into a voicebank.\n' % db, 'ok')
+
+    # ------------------------------------------------------------ fixer upper
+    FIX_WORDS = {'rebuild': 'rebuild the DB', 'boost': 'raise the fundamental', 'avoid': 'rebuild from other '
+                 'recordings', 'restore': 'take the recording back', 'declip': 'repair the peaks',
+                 'declick': 'smooth it', 'dc': 're-centre', 'denoise': 'quiet the silence', 'gain': 'match the volume',
+                 '': 'by ear'}
+
+    def _fixer_paths(self):
+        out = self.v['out'].get()
+        db = self.v['pkg_db'].get() or self.v['db_path'].get()
+        if not out or not os.path.exists(os.path.join(out, 'manifest.csv')):
+            messagebox.showwarning('Fixer Upper', 'Convert the bank first: the Fixer Upper reads the converted '
+                                                  'folder (Output folder on the Convert tab).')
+            return None, None
+        if db and not os.path.exists(db + '.tree'):
+            db = ''
+        return out, db
+
+    def fixer_check(self, easy=False):
+        out, db = self._fixer_paths()
+        if not out:
+            return
+        args = ['fixup', out] + (['--db', db] if db else [])
+        self.runner.start(self._py(CLI, *args), 'Fixer Upper: checking',
+                          done=lambda code: self.fixer_results(easy) if code == 0 else None)
+
+    def fixer_fix(self, easy=False):
+        out, db = self._fixer_paths()
+        if not out:
+            return
+        if not db:
+            return messagebox.showwarning('Fixer Upper', 'Build the singer DB first: fixing ends with a rebuild.')
+        if not os.path.exists(self.v['dbtool'].get()):
+            return messagebox.showwarning('Fixer Upper', 'VocaloidDBTool3.exe not found. Set its path (Build tab).')
+        args = ['fixup', out, '--db', db, '--fix', '--rebuild', '--dbtool', self.v['dbtool'].get(),
+                '--language', self.v['db_lang'].get()]
+        if not self.v['dbtool_hidden'].get():
+            args.append('--show-dbtool')
+
+        def done(code):
+            new = None
+            for line in self._step_log:
+                if line.startswith('fixed DB: '):
+                    new = line[len('fixed DB: '):].split(' (')[0].strip()
+            if code != 0 or not new:
+                return
+            self.v['db_path'].set(new)
+            self.v['pkg_db'].set(new)
+            self.log('Fixed DB: %s (the Pack tab now packs this one)\n' % new, 'ok')
+            self._save()
+            if easy:
+                self.easy_install.configure(state='disabled')
+                self.easy_done.set('Packing the fixed voicebank…')
+                self.after(10, lambda: self.pack(then=lambda: (
+                    self.easy_install.configure(state='normal'),
+                    self.easy_done.set('The fixed voicebank is ready. Press Install (it replaces the old one).'),
+                    self.fixer_results(easy, after_fix=True))))
+            else:
+                self.fixer_results(easy, after_fix=True)
+        self.runner.start(self._py(CLI, *args), 'Fixer Upper: fixing and rebuilding', done=done)
+
+    def fixer_undo(self):
+        out = self.v['out'].get()
+        if out and messagebox.askyesno('Fixer Upper', 'Put the converted files the Fixer Upper changed back as they '
+                                                     'were? (Build again afterwards.)'):
+            self.runner.start(self._py(CLI, 'fixup', out, '--undo'), 'Fixer Upper: undo')
+
+    def fixer_results(self, easy=False, after_fix=False):
+        """The findings of the last check, in a window: what is wrong, where, and what the fix does."""
+        from u2v import fixer
+        out = self.v['out'].get()
+        try:
+            findings, data = fixer.load_report(out)
+        except (OSError, ValueError, KeyError):
+            return
+        w = tk.Toplevel(self)
+        w.title('Fixer Upper')
+        w.geometry('900x560')
+        w.transient(self)
+        top = ttk.Frame(w, padding=(14, 12, 14, 6))
+        top.pack(fill='x')
+        fixable = sum(1 for f in findings if f.fix)
+        if not findings:
+            head = '✔  Nothing to fix: this voice is in good shape.'
+        elif after_fix:
+            head = 'After fixing: %d thing(s) left%s.' % (len(findings), ' (%d still fixable)' % fixable
+                                                          if fixable else '')
+        else:
+            head = 'Found %d thing(s), %d fixable automatically.' % (len(findings), fixable)
+        ttk.Label(top, text=head, style='Step.TLabel').pack(anchor='w')
+        summ = '   '.join('%s: %d' % (fixer.KINDS[k][0], n) for k, n in data.get('summary', {}).items())
+        ttk.Label(top, text=summ or ' ', style='Hint.TLabel', wraplength=860).pack(anchor='w', pady=(4, 0))
+        mid = ttk.Frame(w, padding=(14, 4))
+        mid.pack(fill='both', expand=True)
+        cols = ('kind', 'unit', 'file', 'what', 'fix')
+        tv = ttk.Treeview(mid, columns=cols, show='headings', height=14)
+        for c, t, wd in zip(cols, ('Problem', 'Unit', 'File', 'What', 'Fix'), (170, 80, 90, 360, 170)):
+            tv.heading(c, text=t)
+            tv.column(c, width=wd, stretch=c == 'what')
+        tv.tag_configure('bad', foreground='#b91c1c')
+        tv.tag_configure('warn', foreground='#92400e')
+        for f in findings:
+            tv.insert('', 'end', values=(fixer.KINDS[f.kind][0], f.unit, f.file, f.what,
+                                         self.FIX_WORDS.get(f.fix, f.fix)), tags=(f.severity,))
+        sb = ttk.Scrollbar(mid, command=tv.yview)
+        tv.configure(yscrollcommand=sb.set)
+        sb.pack(side='right', fill='y')
+        tv.pack(fill='both', expand=True)
+        bot = ttk.Frame(w, padding=(14, 8, 14, 12))
+        bot.pack(fill='x')
+        if fixable and not after_fix:
+            ttk.Button(bot, text='Fix everything & rebuild', style='Accent.TButton',
+                       command=lambda: (w.destroy(), self.fixer_fix(easy))).pack(side='left')
+        ttk.Button(bot, text='Open the report', command=lambda: self.open_file(
+            os.path.join(out, fixer.REPORT_TXT))).pack(side='left', padx=6)
+        ttk.Button(bot, text='Close', command=w.destroy).pack(side='right')
 
     # ------------------------------------------------------------ pack & install
     def pick_built(self):
