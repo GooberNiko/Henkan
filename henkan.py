@@ -118,7 +118,9 @@ def main():
     p.add_argument('db', help='built DB path as folder/Name, e.g. "VOCALOID Developer/Goober/Goober"')
     p.add_argument('--out', help='package folder (default: <db folder>/package)')
     p.add_argument('--name', help='voicebank name (default: the DB name)')
-    p.add_argument('--compid', help='16-char component ID (default: a fresh unique one)')
+    p.add_argument('--compid', help='16-char component ID (default: a fresh valid one for the bank\'s language)')
+    p.add_argument('--language', choices=['Japanese', 'English', 'Chinese', 'Korean', 'Spanish'],
+                   help='the bank\'s language, for a new CompID (default: read from the DB)')
     p.add_argument('--db-version', default='4', choices=['2', '3', '4'],
                    help='editor generation to pack for (default 4; 2/3 drop the Growl line)')
     n = sub.add_parser('install', help='install a packed voicebank into a VOCALOID editor')
@@ -214,7 +216,7 @@ def main():
         from u2v import pack as _pack
         try:
             package = _pack.make_package(a.db, a.out, name=a.name, compid=a.compid,
-                                         db_version=a.db_version, log=print)
+                                         db_version=a.db_version, log=print, language=a.language)
         except _pack.PackError as ex:
             print('error: %s' % ex)
             return 1

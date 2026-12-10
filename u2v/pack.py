@@ -734,15 +734,32 @@ def vvd_info(path):
 # ------------------------------------------------------------------ CompIDs and editors
 
 from .compid import (COMPID_RE, COMPID_ALPHABET, CompIDError, compids_in_use, registered_name,  # noqa: F401
-                     normalize as _normalize_compid, random_compid, status_of)
+                     normalize as _normalize_compid, random_compid, status_of, suggest as _suggest_compid,
+                     decode as _decode_compid)
 
 
-def new_compid(rng=None):
-    """A fresh unique 16-char CompID: 'B' + 15 unambiguous chars, checked against the registry."""
+def new_compid(rng=None, language='Japanese'):
+    """A fresh CompID the editor accepts: valid checksum, the bank's language digit, free on this machine."""
     try:
-        return random_compid(rng)
+        return _suggest_compid(language, rng)
     except CompIDError as ex:
         raise PackError(str(ex)) from ex
+
+
+ENGLISH_ONLY = ('@', '{', 'aI', 'eI', 'Q', 'V', 'O:', 'i:', 'u:', 'T', 'D', '@U')
+
+
+def guess_language(db_path):
+    """'English' when the DB's phoneme table has English-only phonemes, else 'Japanese'."""
+    try:
+        tree = open(db_path + '.tree', 'rb').read(200000)
+    except OSError:
+        return 'Japanese'
+    for ph in ENGLISH_ONLY:
+        b = ph.encode('latin-1')
+        if struct.pack('<I', len(b)) + b + b'\x00' in tree or struct.pack('<I', len(b)) + b in tree[:8000]:
+            return 'English'
+    return 'Japanese'
 
 
 def check_compid(compid, name=None):
@@ -750,7 +767,7 @@ def check_compid(compid, name=None):
     name is that bank's own: repackaging an update reuses it."""
     ok, msg = status_of(compid)
     cid = (compid or '').strip().upper()
-    if not ok and not (name and COMPID_RE.match(cid) and registered_name(cid) == name):
+    if not ok and not (name and COMPID_RE.match(cid) and _decode_compid(cid) and registered_name(cid) == name):
         raise PackError(msg)
     return cid
 
@@ -917,14 +934,19 @@ def install_script(compid, name, dest, files_base, kind, db_version='4', uninsta
                               reg_lines=_reg_add_lines(branches, compid, values))
 
 
-def make_package(db_path, out_dir=None, name=None, compid=None, db_version='4', log=print):
+def make_package(db_path, out_dir=None, name=None, compid=None, db_version='4', log=print, language=None):
     """Pack the DB and write the voicebank package: <out>/<compid>/<name>.{ddb,ddi,vvd}.
 
     Returns the package folder. Also writes install.bat/uninstall.bat next to the files."""
     db_path = os.path.normpath(os.path.abspath(db_path))
     name = name or os.path.basename(db_path.rstrip('\\/')) or 'Singer'
     name = re.sub(r'[^A-Za-z0-9 _-]+', '_', name).strip() or 'Singer'
-    compid = check_compid(compid, name) if compid else new_compid()
+    if not compid:
+        language = language or guess_language(db_path)
+        compid = new_compid(language=language)
+        log('CompID: %s (new, %s)' % (compid, language))
+    else:
+        compid = check_compid(compid, name)
     if out_dir is None:
         out_dir = os.path.join(os.path.dirname(db_path), 'package')
     package = os.path.join(os.path.abspath(out_dir), compid)
@@ -967,6 +989,10 @@ def write_install_scripts(package, editor, dest=None, compid=None, name=None, db
     compid = check_compid(compid, name or info.get('name') or base) if compid else compid0
     if compid != compid0:
         log('warning: installing under a different CompID than the package folder name')
+    if editor['kind'] in ('V4', 'V4FE-dev') and _decode_compid(compid) is None:
+        raise PackError('%s fails the CompID checksum: VOCALOID4 would list this bank but never let you select '
+                        'it (packages from Henkan 1.0.x got random IDs). Pack it again: the new package gets a '
+                        'valid ID' % compid)
     name = name or info.get('name') or base
     if dest is None:
         dest = default_bank_dir(editor, name)

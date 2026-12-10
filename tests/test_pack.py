@@ -53,11 +53,13 @@ class CompId(unittest.TestCase):
     def test_new_compid(self):
         import random
         rng = random.Random(42)
-        cids = {P.new_compid(rng) for _ in range(20)}
+        cids = {P.new_compid(rng, 'English') for _ in range(20)}
         self.assertEqual(len(cids), 20)
         for c in cids:
             self.assertTrue(P.COMPID_RE.match(c))
             self.assertTrue(c.startswith('B'))
+            from u2v import compid as C
+            self.assertEqual(C.describe_compid(c)['lang_name'], 'English')
 
     def test_check_compid(self):
         self.assertEqual(P.check_compid('bkghf5n5pstn4kd6'), 'BKGHF5N5PSTN4KD6')

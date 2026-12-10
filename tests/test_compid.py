@@ -21,11 +21,13 @@ class Pools(unittest.TestCase):
             for cid in pool:
                 self.assertTrue(C.COMPID_RE.match(cid), '%s: %r' % (lang, cid))
                 self.assertTrue(cid.startswith('B'), cid)
+                self.assertIsNotNone(C.decode(cid), '%s: %s fails the checksum' % (lang, cid))
 
     def test_known_members(self):
         self.assertIn('BX4PEFHANWRW3XEL', C.POOLS['Japanese'])
         self.assertIn('BK8H79SAEHXWSKDB', C.POOLS['Chinese'])
-        self.assertIn('BXI5WRTWNYF9CSG6', C.POOLS['English'])
+        self.assertIsNone(C.POOLS['English'])                 # the published English pool fails the checksum
+        self.assertIn('BXI5WRTWNYF9CSG6', C.ENG_POOL_BROKEN)
 
     def test_no_pool_languages(self):
         for lang in ('Korean', 'Spanish', 'Other'):
@@ -41,12 +43,13 @@ class Generate(unittest.TestCase):
         self.assertEqual(len(cids), 30)
         for cid in cids:
             self.assertTrue(C.COMPID_RE.match(cid))
+            self.assertIsNotNone(C.decode(cid), cid)          # the editor ignores banks whose ID doesn't decode
 
     def test_suggest_prefers_pool(self):
         cid = C.suggest('Japanese', random.Random(1))
         self.assertIn(cid, C.POOLS['Japanese'])
         cid = C.suggest('English', random.Random(1))
-        self.assertIn(cid, C.POOLS['English'])
+        self.assertEqual(C.describe_compid(cid)['lang_name'], 'English')
         cid = C.suggest('Korean', random.Random(1))
         self.assertTrue(C.COMPID_RE.match(cid))
         self.assertEqual(C.describe_compid(cid)['lang_name'], 'Korean')
@@ -70,7 +73,7 @@ class Generate(unittest.TestCase):
 
     def test_pack_names_still_work(self):
         self.assertIs(P.COMPID_RE, C.COMPID_RE)
-        self.assertEqual(P.new_compid(random.Random(3)), C.random_compid(random.Random(3)))
+        self.assertEqual(P.new_compid(random.Random(3)), C.suggest('Japanese', random.Random(3)))
         with self.assertRaises(P.PackError):
             P.check_compid('bad')
 
@@ -94,15 +97,19 @@ class Codec(unittest.TestCase):
                 C.encode_raw(bad)
 
     def test_undecodable_is_none_not_crash(self):
-        # real bank IDs can lack a valid checksum; the editor doesn't check it
         self.assertIsNone(C.decode('BXI5WRTWNYF9CSG6'))
         self.assertIsNone(C.decode('nope'))
         self.assertIsNone(C.describe_compid('BXI5WRTWNYF9CSG6'))
 
-    def test_status_ignores_checksum(self):
-        # shape + local uniqueness gate an install, not the checksum
-        ok, _msg = C.status_of('BXI5WRTWNYF9CSG6')
-        self.assertTrue(ok)
+    def test_status_requires_checksum(self):
+        # VOCALOID4 lists a bank whose ID fails the checksum but never loads it (B2051CEK3KSAY5XY,
+        # BSYB0CHA5F8F3QMX, BRWFRVHR7D04RXK5: Henkan 1.0's random IDs)
+        for bad in ('BXI5WRTWNYF9CSG6', 'B2051CEK3KSAY5XY', 'BSYB0CHA5F8F3QMX', 'BRWFRVHR7D04RXK5'):
+            ok, msg = C.status_of(bad)
+            self.assertFalse(ok, bad)
+            self.assertIn('checksum', msg)
+        with self.assertRaises(P.PackError):
+            P.check_compid('B2051CEK3KSAY5XY')
 
 
 if __name__ == '__main__':

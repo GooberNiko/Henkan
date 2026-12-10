@@ -2132,6 +2132,8 @@ class App(tk.Tk):
             args += ['--name', self.v['pkg_name'].get()]
         if self.v['pkg_compid'].get().strip():
             args += ['--compid', self.v['pkg_compid'].get().strip().upper()]
+        elif os.path.normcase(os.path.abspath(db)) == os.path.normcase(os.path.abspath(self.v['db_path'].get() or '.')):
+            args += ['--language', self.v['db_lang'].get()]          # the ID carries the bank's language
         self._save()
 
         def done(code):

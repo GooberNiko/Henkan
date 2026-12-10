@@ -19,14 +19,12 @@ plus two checksum-dependent shifts; the last 2 CompID chars are the checksum
 (0->K, 1->L). ``encode_raw``/``decode`` below are a straight port of the VVD
 Editor Plus page script (slidingwall/VVD help.html).
 
-Honest limits: the editor treats the CompID as an opaque string — it does NOT
-check the checksum, so real commercial IDs sometimes don't decode (one of the
-published English pool IDs doesn't). What DOES matter per language is the
-language digit: install under an ID whose language matches your bank (the V4
-editor checks this). For V4 Japanese/Chinese/English banks the
-community-standard move is reusing an ID from the pools of known-valid ones
-below; for Korean/Spanish (Yamaha never shipped V4 banks for them, so no pools
-exist) you craft a fresh ID with the right language digit via ``generate``.
+The VOCALOID4 editor DOES check the checksum. A bank whose ID doesn't decode is
+registered and listed, but it can't be selected: the editor never loads it
+(and never writes the XSYLink value it gives every bank it loads). Checked on a
+machine with 21 V4 banks: all 17 that load decode, all 4 that don't load fail
+the checksum. So every ID handed out here is encoded (``generate``), or comes
+from a pool of real IDs that decode. The language digit must match your bank.
 """
 
 import random
@@ -56,7 +54,9 @@ CHN_POOL = [
     'BM688B9ZFLTHTMC7', 'BM9DDBY6MLYP2MEK', 'BC6AD3G3MBTL2CD5', 'BN6BDC34MMTM2NEA',
     'BCBAC3M3LB2LZCD4', 'BL7BDA94MKWM2LC6',
 ]
-ENG_POOL = [
+# NOT usable: none of these pass the checksum, so the editor ignores a bank installed under one.
+# Kept so check_compid can say why. English banks get a crafted ID (generate('English')).
+ENG_POOL_BROKEN = [
     'BXI5WRTWNYF9CSG6', 'BLLR2PRJLTVT7VA0', 'BAIOIIQUZET7K7TZ', 'BAOGOJOS7JV24L3A',
     'BTT44A75Z6D0A5FA', 'BIXIAD9ONT2XK45H', 'BP1HG461N9ZKPPLX', 'BSCYZZIGTPLT1ZGH',
     'BVT0H52GWP0X38UI', 'BMBYE2CCHLCL16N6', 'BGK5C1CWQ3XLZ1YU', 'BXF9LMPMWPQ8YUIB',
@@ -67,7 +67,7 @@ ENG_POOL = [
 ]
 
 # language -> pool of known-valid V4 IDs, or None (no public pool: craft one with generate)
-POOLS = {'Japanese': JPN_POOL, 'Chinese': CHN_POOL, 'English': ENG_POOL,
+POOLS = {'Japanese': JPN_POOL, 'Chinese': CHN_POOL, 'English': None,
          'Korean': None, 'Spanish': None, 'Other': None}
 
 # language digit (3rd char of the DRP) <-> language name
@@ -79,10 +79,10 @@ WHAT_IS_IT = (
     '.vvd file, names the package folder, and keys the registry entries, so the editor '
     'can tell your bank apart from every other bank.\n'
     'Rules: one bank = one ID, no two banks on the same PC may share one, the ID\u2019s '
-    'language must match your bank (the V4 editor checks this), and repackaging the same '
-    'bank reuses its ID. For V4 Japanese/Chinese/English banks the community reuses IDs '
-    'from pools of known-valid ones; for Korean/Spanish (no V4 pools exist) you craft a '
-    'fresh ID with the right language digit instead.'
+    'language must match your bank, its built-in checksum must be valid (the V4 editor '
+    'lists a bank with a bad one but won\u2019t let you select it), and repackaging the same '
+    'bank reuses its ID. Henkan crafts a fresh valid ID with the right language digit, or '
+    'reuses one from the pools of known-valid Japanese/Chinese IDs.'
 )
 
 
@@ -300,25 +300,23 @@ def normalize(compid):
 
 
 def status_of(compid):
-    """(ok, message): is this ID well-formed and free on this machine? Never raises."""
+    """(ok, message): is this ID well-formed, valid for the editor and free on this machine? Never raises."""
     try:
         cid = normalize(compid)
     except CompIDError as ex:
         return False, str(ex)
+    if decode(cid) is None:
+        return False, ('%s fails the CompID checksum: VOCALOID4 would list the bank but never let you '
+                       'select it. Generate a new one' % cid)
     if cid in compids_in_use():
         return False, '%s is already registered on this machine — pick another' % cid
     return True, '%s looks good and is free on this machine' % cid
 
 
-def random_compid(rng=None):
-    """A fresh random ID ('B' + 15 unambiguous chars), checked against this machine."""
-    rng = rng or random.SystemRandom()
-    used = compids_in_use()
-    for _ in range(100):
-        cid = 'B' + ''.join(rng.choice(COMPID_ALPHABET) for _ in range(15))
-        if COMPID_RE.match(cid) and cid not in used:
-            return cid
-    raise CompIDError('could not dream up a free CompID')
+def random_compid(rng=None, language='Other'):
+    """A fresh random ID, properly encoded (random strings fail the checksum the editor checks), free on
+    this machine. language 'Other' = any language digit."""
+    return generate(language, rng)
 
 
 def pick_from_pool(language='Japanese', rng=None):
