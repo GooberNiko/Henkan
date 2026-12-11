@@ -186,6 +186,18 @@ class TestGrowlFrames(unittest.TestCase):
         self.assertEqual(struct.unpack_from('<HHI', g, e2 + 8)[2] // 8, 38)
         self.assertEqual(e2 + struct.unpack_from('<I', g, e2 + 4)[0], len(g))
 
+    def test_pitch_in_cents_that_looks_like_hz(self):
+        from u2v import vqm
+        n = 350
+        freq = np.zeros(n, '<f4'); amp = np.full(n, 1e4, '<f4')
+        freq[:40] = 467.0 * np.arange(1, 41); amp[:40] = -30.0
+        tail = struct.pack('<f', 105.5) + b'\0' * 64            # +105.5 cents from A4 = 467 Hz
+        body = b'\0' * 12 + struct.pack('<III', 0x80EC2207, 32, n) + freq.tobytes() + amp.tobytes() + \
+            np.zeros(n, '<f4').tobytes() + tail
+        f = b'FRM2' + struct.pack('<I', 8 + len(body)) + body
+        g = vqm.to_growl_frame(f)
+        self.assertAlmostEqual(struct.unpack_from('<f', g, 32 + 12 * n)[0], 467.0, delta=1.0)
+
     def test_time_restarts_at_the_growl_sound(self):
         from u2v import vqm
         f = bytearray(self.ordinary())

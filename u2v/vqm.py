@@ -105,10 +105,11 @@ def to_growl_frame(frame, max_harmonics=MAX_HARMONICS, t=None):
     fr, am = freq[used], amp[used]
     order = np.argsort(fr)
     fr, am = fr[order], am[order]
-    if not 30.0 < f0 < 2000.0:
-        # the DBTool writes the frame's pitch in cents from A4; growl frames carry Hz
-        hz = 440.0 * 2 ** (f0 / 1200.0) if -6000.0 < f0 < 2000.0 else 0.0
-        f0 = hz if abs(hz - fr[0]) < 0.2 * fr[0] else float(fr[0])
+    # the DBTool writes the frame's pitch in cents from A4 (Miku's frames: Hz); growl frames carry Hz. A
+    # value can pass for either (+105 cents is 467 Hz), so the reading that matches the first harmonic wins
+    readings = [f0 if f0 > 0 else 0.0, 440.0 * 2 ** (f0 / 1200.0) if -6000.0 < f0 < 3000.0 else 0.0]
+    miss = [abs(np.log(r / fr[0])) if r > 0 else np.inf for r in readings]
+    f0 = readings[int(np.argmin(miss))] if min(miss) < 0.18 else float(fr[0])
     smooth = smooth_env(fr, am)                       # the spectral envelope still sees every harmonic
     keep = np.zeros(n, bool)
     keep[np.where(used)[0][:max_harmonics]] = True
