@@ -38,7 +38,7 @@ click "Add Articulations" 790 times with your own human finger.
 
 ## 🚀 Quick start (the "I just want it to sing" path)
 
-1. Download the [latest release](https://github.com/GooberNiko/Henkan/releases/latest) and unzip it
+1. Download [Henkan](https://github.com/GooberNiko/Henkan/archive/refs/heads/main.zip) and unzip it
    **inside your devkit folder** (next to `VocaloidDBTool3.exe`).
 2. Double-click **`Install Henkan.bat`**. No Python? It offers to install it for you (python.org, just for
    your user, no admin). Then **Henkan Setup** opens: it checks everything and **Install everything that is
