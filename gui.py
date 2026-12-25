@@ -32,7 +32,7 @@ SAVED = ('bank', 'out', 'dict', 'lang', 'colors', 'keep', 'splice', 'fill', 'nor
          'merge_groups', 'brighten', 'avoid', 'db_name', 'db_path', 'db_lang', 'dbtool', 'dbtool_hidden',
          'pkg_db', 'pkg_name', 'pkg_compid', 'pkg_out', 'pkg_editor', 'pkg_dest', 'pkg_devini',
          'v3v2_name', 'v3v2_lang', 'sections', 'geometry', 'tab',
-         'oe_name', 'dv_out', 'dv_build', 'dv_toolbox', 'dv_install', 'nn_dest')
+         'oe_name', 'dv_out', 'dv_build', 'dv_toolbox', 'dv_install')
 
 V3V2_BROWSE_FOLDER = 'Browse for a voicebank folder…'
 V3V2_BROWSE_TREE = 'Browse for a developer-kit .tree…'
@@ -251,7 +251,6 @@ class App(tk.Tk):
                       oe_name=S(), dv_out=S(), dv_build=B(value=True),
                       dv_toolbox=S(value=TOOLBOX),
                       dv_install=S(value=DEEPVOCAL if os.path.isdir(DEEPVOCAL) else ''),
-                      nn_dest=S(),
                       dbtool=S(value=os.path.join(DEVKIT, 'VocaloidDBTool3.exe')), dbtool_hidden=B(value=True))
         self.status = S(value='Ready')
         self.info = S(value='Choose an UTAU voicebank folder.')
@@ -961,11 +960,11 @@ class App(tk.Tk):
         return f
 
     def _tab_others(self, nb):
-        """DeepVocal and NiaoNiao: the same converted folder, exported for two other singing synths."""
+        """DeepVocal: the same converted folder, exported for another singing synth."""
         f = ttk.Frame(nb, padding=12)
         f.columnconfigure(0, weight=1)
-        self._intro(f, 'Your converted Japanese bank (tab 1) can also sing in DeepVocal and NiaoNiao. Both '
-                       'use the converted folder, so they get the same cleaned, level-matched sounds.')
+        self._intro(f, 'Your converted Japanese bank (tab 1) can also sing in DeepVocal. The export '
+                       'uses the converted folder, so it gets the same cleaned, level-matched sounds.')
         g = self._group(f, 1, 'Bank')
         self._row(g, 0, 'Converted folder', self.v['out'], self.pick_out)
         self._row(g, 1, 'Singer name', self.v['oe_name'], width=30)
@@ -982,13 +981,6 @@ class App(tk.Tk):
                          'ToolBox, Function → Build Voice Bank.')
         ttk.Button(g, text='Export for DeepVocal', style='Accent.TButton', command=self.export_deepvocal).grid(
             row=5, column=1, sticky='w', padx=6, pady=(6, 2))
-        g = self._group(f, 3, 'NiaoNiao')
-        self._row(g, 0, 'NiaoNiao folder', self.v['nn_dest'], lambda: self._pick_dir(
-            'nn_dest', 'The NiaoNiao folder (the one with Niao.exe), or any folder'))
-        self._hint(g, 1, "NiaoNiao's own folder installs the bank (into its src folder); any other folder "
-                         'gets one to copy there. Lyrics: romaji (ka, shi, tsu, n).')
-        ttk.Button(g, text='Export for NiaoNiao', style='Accent.TButton', command=self.export_niaoniao).grid(
-            row=2, column=1, sticky='w', padx=6, pady=(6, 2))
         return f
 
     def _pick_dir(self, key, title):
@@ -1025,15 +1017,6 @@ class App(tk.Tk):
                 args += ['--install', self.v['dv_install'].get()]
         self._save()
         self.runner.start(self._py(CLI, 'deepvocal', *args), 'DeepVocal export')
-
-    def export_niaoniao(self):
-        out, name = self._other_bank()
-        if not out:
-            return
-        dest = self.v['nn_dest'].get() or os.path.join(os.path.dirname(os.path.normpath(out)), 'NiaoNiao')
-        self.v['nn_dest'].set(dest)
-        self._save()
-        self.runner.start(self._py(CLI, 'niaoniao', out, dest, '--name', name), 'NiaoNiao export')
 
     def _tab_v3v2(self, nb):
         """V3→V2 backport: convert VOCALOID3/4 banks (or a Pack-tab .tree) for VOCALOID2."""

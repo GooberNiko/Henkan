@@ -128,18 +128,3 @@ prefixed strings: (empty), the symbol table, the vowel table (`a,a` …), voiced
 consonants (CRLF-separated), then u32 0, u32 0, u32 1 (wav folder count), the wav folder, u32 1, u8 0, the
 model folder, the singer folder to export to, the pitch (`D#4`), the singer name. Henkan's writer
 reproduces a ToolBox-saved file byte for byte.
-
-## NiaoNiao bank (written by `u2v/niaoniao.py`)
-
-Read from the Voicebank Maker's own code (`Voice.exe` is a PyInstaller-packed Python 2.6 app:
-`tabMgr.package`, `waveAnalyzer.writeInfo`). A bank is a folder in NiaoNiao's `src\`:
-
-- `voice.d`: every syllable's 16-bit mono 44.1 kHz samples, back to back, no header.
-- `inf.d`: one base64 line per row (`\n` after each). Row 1 `v1`, row 2 `<count> 0 0 0 0 0 0 0 0 0`
-  (count, mode, rate, bits, channels, free, password, three spares), then per syllable
-  `name offset length vowel tail pitch amp_part amp_all\n`: offset and length in **bytes** of
-  `voice.d`; `vowel` (consonant → vowel) and `tail` (where the release starts; the vowel between is
-  stretched) in samples from the syllable's start; `pitch` in Hz (`%.1f`): NiaoNiao never measures pitch, it cuts its grains one written period apart from the loudest point, so this must be the pitch the held vowel really sings (Henkan measures it on the finished sample); `amp_part` / `amp_all` the mean
-  absolute sample value of the consonant and of the whole syllable. A name `x=y` writes two rows.
-- `charactor.txt` (UTF-8 with BOM, CRLF): first line `姓名:<name>`, the rest free.
-- `readme.txt`, and `head.d`: the singer's picture (a 100×100 PNG).

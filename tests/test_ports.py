@@ -1,5 +1,4 @@
-"""DeepVocal and NiaoNiao export from a converted folder."""
-import base64
+"""DeepVocal export from a converted folder."""
 import csv
 import json
 import os
@@ -8,7 +7,7 @@ import struct
 import numpy as np
 import pytest
 
-from u2v import audio, dbtool_io, deepvocal, niaoniao
+from u2v import audio, dbtool_io, deepvocal
 
 SR = 44100
 
@@ -96,26 +95,6 @@ def test_deepvocal_project_file(converted, tmp_path):
     assert b'\x03\x00\x00\x00D#4' in b
 
 
-def test_niaoniao_bank(converted, tmp_path):
-    out = str(tmp_path / 'nn')
-    syl = niaoniao.export(converted, out, 'Test', log=lambda *a: None)
-    assert syl == ['a', 'ka', 'ki']
-    f = os.path.join(out, 'Test')
-    lines = [base64.b64decode(x).decode() for x in open(os.path.join(f, 'inf.d'), 'rb').read().split(b'\n') if x]
-    assert lines[0] == 'v1' and lines[1] == '3 0 0 0 0 0 0 0 0 0'
-    rows = [ln.split() for ln in lines[2:]]
-    assert all(ln.endswith('\n') for ln in lines[2:])
-    assert [r[0] for r in rows] == ['a', 'ka', 'ki']
-    size = os.path.getsize(os.path.join(f, 'voice.d'))
-    assert int(rows[-1][1]) + int(rows[-1][2]) == size and int(rows[1][1]) == int(rows[0][2])
-    for r in rows:
-        n = int(r[2]) // 2
-        assert 0 < int(r[3]) < int(r[4]) < n and float(r[5]) > 0
-    ka = rows[1]
-    assert int(ka[2]) // 2 > 0.8 * SR                       # [k a] joined onto the held a: a long syllable
-    assert open(os.path.join(f, 'charactor.txt'), encoding='utf-8-sig').readline().strip() == '姓名:Test'
-
-
 def test_deepvocal_n_before_consonant_uses_the_nasal_vocaloid_sings():
     """ん before k is [N k] in VOCALOID, before b [m b]: both are DeepVocal's n_k / n_b."""
     def u(phns):
@@ -135,21 +114,3 @@ def test_deepvocal_build_log_summary():
             '2\t| type=VX  pitch=C3  symbol= n_o  Model file not exists.\r\n')
     ok, failed, missing, other = deepvocal_build.summarize(models, bank)
     assert ok == 2 and [s for s, _ in failed] == ['n_o'] and missing == ['-ka', 'n_o'] and other == []
-
-
-def test_niaoniao_pitch_is_the_held_vowels(converted, tmp_path):
-    """NiaoNiao trusts inf.d's pitch for its grain spacing: it must be what the held part sings, not the
-    [C V] unit's (the manifest says 260 Hz for [k a]; every vowel here sings 220 Hz)."""
-    import csv as _csv
-    p = os.path.join(converted, 'manifest.csv')
-    rows = list(_csv.reader(open(p, encoding='utf-8-sig')))
-    for r in rows[1:]:
-        if r[2] == 'k a':
-            r[6] = '260.0'
-    with open(p, 'w', encoding='utf-8-sig', newline='') as fh:
-        _csv.writer(fh).writerows(rows)
-    out = str(tmp_path / 'nn')
-    niaoniao.export(converted, out, 'Test', log=lambda *a: None)
-    lines = [base64.b64decode(x).decode() for x in open(os.path.join(out, 'Test', 'inf.d'), 'rb').read().split(b'\n') if x]
-    pitch = {ln.split()[0]: float(ln.split()[5]) for ln in lines[2:]}
-    assert all(abs(1200 * np.log2(f / 220.0)) < 10 for f in pitch.values()), pitch

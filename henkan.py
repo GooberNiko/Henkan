@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Henkan 変換: port an UTAU voicebank (VCV, CVVC or CV; Japanese, or English Arpasing) to a VOCALOID
-singer DB, pack it, install it. Japanese banks also export to DeepVocal and NiaoNiao.
+singer DB, pack it, install it. Japanese banks also export to DeepVocal.
 
     python henkan.py convert "<UTAU bank folder>" "<output folder>" [options]
     python henkan.py validate "<output folder>" [--dict ...]
@@ -9,7 +9,6 @@ singer DB, pack it, install it. Japanese banks also export to DeepVocal and Niao
     python henkan.py install <package> --editor "<editor folder>"
     python henkan.py fixup "<output folder>" [--db "<DB folder>/<Name>"] [--fix] [--rebuild]
     python henkan.py deepvocal "<output folder>" "<DeepVocal folder>" [--name "Singer"]
-    python henkan.py niaoniao "<output folder>" "<NiaoNiao folder>" --name "Singer"
 
 The output folder holds <name>.wav/.trans/.seg/.as<N> files. Point the DBTool's
 "Segmentate Folder" (WavefilePath) at it, then run the DB build steps.
@@ -167,12 +166,6 @@ def main():
     dv.add_argument('--install', default=None, metavar='DEEPVOCAL_FOLDER',
                     help='with --build: copy the singer into this DeepVocal folder\'s singers folder')
     dv.add_argument('--show-toolbox', action='store_true', help='with --build: run the ToolBox where you can see it')
-    nn = sub.add_parser('niaoniao', help='export a converted folder as a NiaoNiao voicebank')
-    nn.add_argument('out', help='the converted folder (from convert)')
-    nn.add_argument('dest', help='folder to write the bank into (dest/<name>); NiaoNiao\'s own folder '
-                                 'installs it (its src folder)')
-    nn.add_argument('--name', required=True, help='singer name')
-    nn.add_argument('--color', default=None, metavar='COLOUR', help='only this voice colour (e.g. main)')
     d = sub.add_parser('compid', help="suggest or check a voicebank CompID (the bank's ID card)")
     d.add_argument('--lang', default='Japanese',
                    choices=['Japanese', 'Chinese', 'English', 'Korean', 'Spanish', 'Other'],
@@ -319,21 +312,15 @@ def main():
     if a.cmd == 'fixup':
         return fixup(a)
 
-    if a.cmd in ('deepvocal', 'niaoniao'):
-        from u2v import deepvocal as _dv, niaoniao as _nn
+    if a.cmd == 'deepvocal':
+        from u2v import deepvocal as _dv
         try:
-            if a.cmd == 'deepvocal':
-                name = a.name or os.path.basename(os.path.normpath(a.dest))
-                _dv.export(a.out, a.dest, name, color=a.color)
-                if a.build:
-                    from u2v import deepvocal_build as _dvb
-                    _dvb.build(a.toolbox or _dvb.TOOLBOX, a.dest, name, hidden=not a.show_toolbox,
-                               install=a.install)
-            else:
-                dest = a.dest
-                if os.path.exists(os.path.join(dest, 'Niao.exe')):
-                    dest = os.path.join(dest, 'src')          # NiaoNiao's own folder: install it
-                _nn.export(a.out, dest, a.name, color=a.color)
+            name = a.name or os.path.basename(os.path.normpath(a.dest))
+            _dv.export(a.out, a.dest, name, color=a.color)
+            if a.build:
+                from u2v import deepvocal_build as _dvb
+                _dvb.build(a.toolbox or _dvb.TOOLBOX, a.dest, name, hidden=not a.show_toolbox,
+                           install=a.install)
         except (ValueError, OSError, RuntimeError) as ex:     # RuntimeError: the ToolBox (ToolBoxError)
             print('error: %s' % ex)
             return 1

@@ -73,7 +73,7 @@ prepares the rest: a Wine setup of Henkan's own in `~/.local/share/henkan`, a Wi
 Visual C++ 2008 runtime, and a menu entry. You still bring your own devkit. Start Henkan from the menu or
 with `./henkan.sh`; `./henkan.sh convert …` is the command line.
 
-- **What runs where:** converting, checking, fixing, packing and the DeepVocal / NiaoNiao exports are plain
+- **What runs where:** converting, checking, fixing, packing and the DeepVocal export are plain
   Python and run natively. Only the DBTool (and DeepVocal ToolBox) runs in Wine, on a virtual screen, so you
   don't see it. A build gives the same DB as on Windows, but takes longer (a 405-sound bank: 16 minutes).
 - **Wine 10 or newer:** the DBTool crashes in Wine 9. Where the distribution's own Wine is older (Ubuntu 24.04
@@ -330,10 +330,10 @@ their voices aren't ours to hand out.
 Already converted? `python henkan.py growl "C:\out\MyBank_seg" [--source auto] [--amount 1.0]`, then build
 and pack again.
 
-## 🎤 DeepVocal & NiaoNiao (same bank, other editors)
+## 🎤 DeepVocal (same bank, another editor)
 
-A converted Japanese bank can also go to two free singing synths. Both use the converted folder, so
-they get everything `convert` did: the boundaries it found, the transitions it spliced for CV banks,
+A converted Japanese bank can also go to DeepVocal, a free singing synth. It uses the converted folder, so
+it gets everything `convert` did: the boundaries it found, the transitions it spliced for CV banks,
 the matched loudness.
 
 **DeepVocal**: `python henkan.py deepvocal "C:\out\MyBank_seg" "C:\out\MyBank_DV" --name "MyBank"`
@@ -344,19 +344,11 @@ the matched loudness.
   and `--install "C:\Program Files (x86)\DeepVocal"` copies the finished singer into DeepVocal's
   `singers` folder. By hand: open the `.dvtb` in DeepVocal ToolBox → *Function → Build Voice Bank* →
   **Build Voice Model Files**, then **Build Voice Bank**, and copy the singer folder it makes
-- in the window: tab **⑤ Other editors** does both exports from the converted folder of tab 1
+- in the window: tab **⑤ Other editors** does the export from the converted folder of tab 1
 - the samples are DeepVocal's own Japanese ones: CVs (`ka`, `shi`, `n` …) and the vowel endings
   (`a_k`, `a_a`, `a_-` …) that join them. A bank that never recorded a `[a k']` still gets `a_ky`
   from its `[a k]`; ヴ falls back to `b` like the stock dictionary
 - `--color main` exports one voice colour (DeepVocal has no colours: export each as its own singer)
-
-**NiaoNiao**: `python henkan.py niaoniao "C:\out\MyBank_seg" "C:\path\to\NIAONiao" --name "MyBank"`
-
-- NiaoNiao sings each note from one recording of the whole syllable, so Henkan makes them: the
-  consonant-to-vowel sound joined (phase aligned, level matched) onto the bank's steady vowel
-- pointed at NiaoNiao's own folder it installs straight into `src\MyBank`; any other folder gets
-  `MyBank\` to copy there yourself. Type the romaji (`ka`, `shi`, `tsu`, `n`) as lyrics
-- one pitch per bank (NiaoNiao has no multi-pitch): the pitch with the most sounds wins
 
 ## 🇬🇧 English banks
 
@@ -413,9 +405,8 @@ python henkan.py fixup "C:\out\MyBank_seg" --db "C:\out\MyBank\MyBank" --fix --r
 :: 5. stage the install, then run the printed install.bat as administrator
 python henkan.py install "C:\out\package\<CompID>" --editor "C:\Program Files (x86)\VOCALOID4FE"
 
-:: other editors, from the same converted folder (see DeepVocal & NiaoNiao)
+:: another editor, from the same converted folder (see DeepVocal)
 python henkan.py deepvocal "C:\out\MyBank_seg" "C:\out\MyBank_DV" --name "MyBank" --build --install "C:\Program Files (x86)\DeepVocal"
-python henkan.py niaoniao "C:\out\MyBank_seg" "C:\path\to\NIAONiao" --name "MyBank"
 ```
 
 `convert` writes:
