@@ -8,7 +8,11 @@ import datetime
 import json
 import os
 import re
-import winreg
+
+try:
+    import winreg
+except ImportError:                    # Linux: the editors' registries are read from their Wine prefixes
+    winreg = None
 
 from . import ddi
 
@@ -62,6 +66,8 @@ def _db_keys():
 def installed():
     """Official V3/V4 voicebanks installed on this PC."""
     found = {}
+    if winreg is None:
+        return _installed_in_wine()
     for base in _db_keys():
         try:
             root = _open(base)
@@ -81,6 +87,25 @@ def installed():
                     continue
                 m = re.search(r'\((.*)\)', name or '')
                 found[vid] = Source(m.group(1) if m else (name or vid), folder, vid)
+    return sorted(found.values(), key=lambda s: s.name.lower())
+
+
+def _installed_in_wine():
+    from u2v import wine
+    found = {}
+    bases = V3_KEYS + [V4_ROOT + '\\' + sub for _p, sub, _v in wine.reg_children(V4_ROOT)
+                       if re.match(r'DATABASE\d*$', sub)]
+    for base in dict.fromkeys(bases):
+        for prefix, vid, vals in wine.reg_children(base):
+            path = str(vals.get('PATH', ''))
+            if not vals.get('INSTALLED') or path[:3].lower() != 'c:\\':
+                continue
+            folder = os.path.join(prefix, 'drive_c', *path[3:].split('\\'), vid)
+            if not os.path.isdir(folder) or not any(f.lower().endswith('.ddi') for f in os.listdir(folder)):
+                continue
+            name = str(vals.get('NAME', ''))
+            m = re.search(r'\((.*)\)', name)
+            found[vid] = Source(m.group(1) if m else (name or vid), folder, vid)
     return sorted(found.values(), key=lambda s: s.name.lower())
 
 

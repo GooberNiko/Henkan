@@ -3,9 +3,16 @@
 explain(log_text) -> (what went wrong, what to do), from the first pattern that matches the log.
 """
 import re
+import sys
 
 # (pattern, what went wrong, what to do); first match wins, so the specific ones go first
 KNOWN = [
+    (r'another Henkan build is running',
+     'Henkan is already building a voicebank.',
+     'Wait for the other build to finish (or close it), then try again.'),
+    (r'Run  bash install\.sh  in',
+     'Something the DBTool needs on Linux is missing.',
+     'Close Henkan, open a terminal in the Henkan folder and run:  bash install.sh'),
     (r'side-by-side',
      'The DBTool could not start.',
      'It needs the "Microsoft Visual C++ 2008 Redistributable", x86 version (also on 64-bit Windows). '
@@ -13,7 +20,8 @@ KNOWN = [
     (r"No module named '?(pywinauto|win32\w*|pywintypes|numpy)",
      'A Python package Henkan needs is missing ({0}).',
      'Close Henkan and double-click "Henkan GUI.bat": it installs what is missing. Or open a command prompt '
-     'in the Henkan folder and run:  pip install -r requirements.txt'),
+     'in the Henkan folder and run:  pip install -r requirements.txt' if sys.platform == 'win32' else
+     'Close Henkan, open a terminal in the Henkan folder and run:  bash install.sh'),
     (r'no STA block|no stationaries',
      'The DBTool made a DB without stationaries (its vowel sounds).',
      'Press Make my voicebank again with "Show the DBTool while it works" ticked and watch the Automatic '
@@ -33,7 +41,7 @@ KNOWN = [
      'Henkan could not find VocaloidDBTool3.exe.',
      'Press "Find it…" next to DBTool in step 2 and pick VocaloidDBTool3.exe in your devkit folder.'),
     (r'Permission denied|PermissionError',
-     'Windows would not let Henkan open a file.',
+     'Henkan was not allowed to open a file.',
      'Close anything that has the voicebank open (the DBTool, an editor, a folder window), then try again. '
      'If it names a folder, move that folder out of the output folder.'),
     (r'lists no files',

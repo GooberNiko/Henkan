@@ -19,7 +19,7 @@ class Explain(unittest.TestCase):
     def test_missing_package(self):
         title, fix = E.explain("Traceback ...\nModuleNotFoundError: No module named 'pywinauto'\n")
         self.assertIn('pywinauto', title)
-        self.assertIn('pip install -r requirements.txt', fix)
+        self.assertIn('pip install -r requirements.txt' if sys.platform == 'win32' else 'install.sh', fix)
 
     def test_no_stationaries(self):
         title, _fix = E.explain('error: could not read X.tree as a singer database: no STA block: the DB has '

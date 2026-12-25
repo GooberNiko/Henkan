@@ -22,7 +22,11 @@ import stat
 import struct
 import subprocess
 import tempfile
-import winreg
+
+try:
+    import winreg
+except ImportError:                    # Linux: converting works, installing into VOCALOID2 does not yet
+    winreg = None
 
 from . import ddi
 
@@ -143,6 +147,8 @@ def _map_free(voicedir, bank):
 
 # ---------------------------------------------------------------- registry
 def _open(path):
+    if winreg is None:
+        raise OSError('no Windows registry here')
     return winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, path, 0, winreg.KEY_READ | winreg.KEY_WOW64_32KEY)
 
 
@@ -259,7 +265,13 @@ def vocaloid2_running():
 
 
 # ---------------------------------------------------------------- install / uninstall
+NOT_HERE = ('Installing into VOCALOID2 only works on Windows for now. The converted singer is in %s: take that '
+            'folder to a Windows PC and install it there with Henkan.')
+
+
 def install(folder, name, language):
+    if winreg is None:
+        raise InstallError(NOT_HERE % folder)
     if vocaloid2_running():
         raise InstallError('Close VOCALOID2 first.')
     folder = os.path.abspath(folder)

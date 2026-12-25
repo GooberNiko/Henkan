@@ -798,10 +798,15 @@ EDITOR_KINDS = {
            'reg': ('HKLM\\SOFTWARE\\VOCALOID2\\DATABASE\\VOICE', None)},
 }
 
-KNOWN_EDITOR_ROOTS = [
-    os.path.join(os.environ.get('ProgramFiles(x86)', 'C:\\Program Files (x86)'), d)
-    for d in ('VOCALOID4\\Editor', 'VOCALOID4FE', 'VOCALOID3', 'VOCALOID2', 'VOCALOID')
-]
+EDITOR_DIRS = ('VOCALOID4\\Editor', 'VOCALOID4FE', 'VOCALOID3', 'VOCALOID2', 'VOCALOID')
+
+
+def known_editor_roots():
+    if os.name != 'nt':                           # in every Wine prefix this user has
+        from . import wine
+        return wine.program_dirs(*EDITOR_DIRS)
+    pf86 = os.environ.get('ProgramFiles(x86)', 'C:\\Program Files (x86)')
+    return [os.path.join(pf86, d) for d in EDITOR_DIRS]
 
 
 def guess_editor(path):
@@ -831,7 +836,7 @@ def guess_editor(path):
 def find_editors():
     """Detected editor installs, dev editor first (it is this tool's home turf)."""
     found, seen = [], set()
-    for root in KNOWN_EDITOR_ROOTS:
+    for root in known_editor_roots():
         if os.path.isdir(root) and root not in seen:
             try:
                 found.append(guess_editor(root))
@@ -845,6 +850,13 @@ def find_editors():
 def default_bank_dir(editor, name):
     """Where a new bank folder goes for this editor (real V4 banks live in VoiceDB\\<name>)."""
     pf86 = os.environ.get('ProgramFiles(x86)', 'C:\\Program Files (x86)')
+    if os.name != 'nt':
+        from . import wine
+        prefix = wine.prefix_of(editor['root'])
+        if prefix:
+            pf86 = os.path.join(prefix, 'drive_c', 'Program Files (x86)')
+            if not os.path.isdir(pf86):           # a 32-bit prefix
+                pf86 = os.path.join(prefix, 'drive_c', 'Program Files')
     if editor['kind'] in ('V4', 'V4FE-dev'):
         return os.path.join(pf86, 'VoiceDB', name)
     return os.path.join(editor['root'], 'voicedbdir', name)
@@ -997,6 +1009,51 @@ def _package_files(package):
     return compid, base, got, info
 
 
+def _seen_by_windows(path, editor):
+    """path as the editor's Windows (or Wine) sees it."""
+    if os.name == 'nt':
+        return path
+    from . import wine
+    return wine.to_windows(path, wine.prefix_of(editor['root']))
+
+
+def _bank_copied(text, bat, prefix):
+    """Did the files an install.bat copies arrive whole? (True for a script that copies none.)"""
+    from . import wine
+    dest = re.search(r'^set DB_PATH=(.+?)\s*$', text, re.M)
+    compid = re.search(r'^set DB_COMPID=(\w+)', text, re.M)
+    if not dest:
+        return True
+    folder = os.path.join(wine.to_linux(dest.group(1), prefix), compid.group(1))
+    for base in re.findall(r'^copy /Y "%PKG%\\([^"]+)"', text, re.M):
+        src, dst = os.path.join(os.path.dirname(bat), base), os.path.join(folder, base)
+        if not os.path.isfile(dst) or os.path.getsize(dst) != os.path.getsize(src):
+            return False
+    return True
+
+
+def run_in_wine(bat, editor, log=print):
+    """Linux: run a generated .bat in the Wine prefix the editor is installed in."""
+    from . import wine
+    prefix = wine.prefix_of(editor['root'])
+    if not prefix:
+        raise PackError('%s is not inside a Wine prefix (a folder with drive_c): cannot register the bank for '
+                        'that editor' % editor['root'])
+    try:
+        done = wine.run_bat(bat, prefix, log)
+        with open(bat, encoding='utf-8', errors='replace') as f:
+            text = f.read()
+        key = re.search(r'reg (ADD|DELETE) "([^"]+)"', text)
+        if key:
+            # not the script's exit code: clearing old keys that were never there counts as an error in it
+            there = wine.run(['reg', 'query', key.group(2), '/reg:32'], prefix=prefix)[0] == 0
+            done = there == (key.group(1) == 'ADD') and _bank_copied(text, bat, prefix)
+        if not done:
+            raise PackError('%s failed (see the log)' % os.path.basename(bat))
+    except wine.WineError as ex:
+        raise PackError(str(ex)) from ex
+
+
 def write_install_scripts(package, editor, dest=None, compid=None, name=None, db_version='4', log=print):
     """Write install.bat/uninstall.bat into the package. Returns (install_bat, dest)."""
     compid0, base, _got, info = _package_files(package)
@@ -1013,8 +1070,9 @@ def write_install_scripts(package, editor, dest=None, compid=None, name=None, db
     dest = os.path.normpath(os.path.abspath(dest))
     install_bat = os.path.join(package, 'install.bat')
     uninstall_bat = os.path.join(package, 'uninstall.bat')
-    install_text = install_script(compid, name, dest, base, editor['kind'], db_version)
-    uninstall_text = install_script(compid, name, dest, base, editor['kind'], db_version, uninstall=True)
+    seen = _seen_by_windows(dest, editor)
+    install_text = install_script(compid, name, seen, base, editor['kind'], db_version)
+    uninstall_text = install_script(compid, name, seen, base, editor['kind'], db_version, uninstall=True)
     for path, text in ((install_bat, install_text), (uninstall_bat, uninstall_text)):
         with open(path, 'w', encoding=_bat_encoding(text), newline='') as f:
             f.write(text)
@@ -1027,7 +1085,8 @@ def install_package(package, editor, dest=None, compid=None, name=None, db_versi
     compid0, base, _got, _info = _package_files(package)
     log('bank folder: %s' % dest)
     log('registry: %s\\%s (+ mirror)' % (EDITOR_KINDS[editor['kind']]['reg'][0], compid or compid0))
-    log('run as administrator: %s' % install_bat)
+    if os.name == 'nt':
+        log('run as administrator: %s' % install_bat)
     return install_bat, dest
 
 
@@ -1076,7 +1135,7 @@ def write_dev_slot(editor_root, db_path, name=None, log=print):
     for m in re.finditer(r'ProgramChange\s*=\s*(\d+)', open(ini, encoding='latin-1').read()):
         pcs.add(int(m.group(1)))
     pc = max(pcs) + 1 if pcs else 0
-    folder, tree = os.path.dirname(db_path), os.path.basename(db_path)
+    folder, tree = _seen_by_windows(os.path.dirname(db_path), {'root': editor_root}), os.path.basename(db_path)
     snippet = ('\r\n[VVoice %d]\r\nBankSelect = %d\r\nProgramChange = %d\r\nComponentID = "%016d"\r\n'
                'DBPath = "%s"\r\nDBName = "%s.tree"\r\nVVoiceName = "%s"\r\n'
                'Breathiness = 0\r\nBrightness = 0\r\nClearness = 0\r\nGenderFactor = 0\r\nOpening = 0\r\n'
@@ -1091,12 +1150,12 @@ def write_dev_slot(editor_root, db_path, name=None, log=print):
         snippet.encode('latin-1')
         enc = 'latin-1'
     except UnicodeEncodeError:
-        enc = 'mbcs'
+        enc = 'mbcs' if os.name == 'nt' else 'utf-8'
     with open(slot_file, 'w', encoding=enc, newline='') as f:
         f.write(snippet)
     bat = os.path.join(work, 'add_dev_slot.bat')
-    bat_text = DEV_SLOT_APPEND_BAT.format(ini=ini)
+    bat_text = DEV_SLOT_APPEND_BAT.format(ini=_seen_by_windows(ini, {'root': editor_root}))
     with open(bat, 'w', encoding=_bat_encoding(bat_text), newline='') as f:
         f.write(bat_text)
-    log('dev slot staged: run as administrator: %s' % bat)
+    log('dev slot staged: %s%s' % ('run as administrator: ' if os.name == 'nt' else '', bat))
     return bat

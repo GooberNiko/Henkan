@@ -1,4 +1,5 @@
-"""Drive VocaloidDBTool3.exe to build a singer DB from a converted folder (Windows, needs pywinauto).
+"""Drive VocaloidDBTool3.exe to build a singer DB from a converted folder (needs pywinauto; on Linux it
+runs in Wine, see wine.py).
 
 Runs a private copy of the DBTool with its own VocaloidDBTool.ini, so the devkit's ini is never
 touched: New singer database (from dictionary.txt) -> Automatic Segmentation -> add stationaries ->
@@ -11,6 +12,7 @@ the DBTool can be seen.
 import os
 import re
 import shutil
+import sys
 import tempfile
 import threading
 import time
@@ -156,6 +158,16 @@ class NoHiddenDesktop(DBToolError):
     """Windows would not give us a hidden desktop: the DBTool runs where it can be seen."""
 
 
+class VirtualScreen:
+    """Stands in for a HiddenDesktop when the whole program already runs on a screen nobody sees (Wine on
+    Xvfb): hidden, and nothing to switch to."""
+    path = None
+
+
+VIRTUAL = bool(os.environ.get('HENKAN_VIRTUAL_SCREEN'))
+IN_WINE = bool(os.environ.get('HENKAN_WINE_JOB'))      # the DBTool can't outlive the job there: no hand-over
+
+
 class HiddenDesktop:
     """A desktop of our own that is never shown. The calling thread moves onto it (it must not own any
     window yet), so the DBTool's windows started there can be found and driven like visible ones."""
@@ -186,6 +198,8 @@ class HiddenDesktop:
 
 def _on_hidden_desktop(fn):
     """fn(desktop) on a fresh thread moved onto a hidden desktop; returns or raises what fn did."""
+    if VIRTUAL:
+        return fn(VirtualScreen())
     out = {}
 
     def run():
@@ -222,6 +236,7 @@ class DBTool:
     def __init__(self, exe, seg_folder, log=print, desktop=None):
         """desktop: a HiddenDesktop to run on (the calling thread must be on it too), or None."""
         from pywinauto import Application
+        warnings.simplefilter('ignore')              # pywinauto turns its 32-bit warning back on at import
         import win32con
         import win32gui
         self._gui, self._con = win32gui, win32con
@@ -236,7 +251,7 @@ class DBTool:
                     % (os.path.abspath(seg_folder), self.work))
         path = os.path.join(self.work, os.path.basename(exe))
         try:
-            if desktop is None:
+            if desktop is None or desktop.path is None:
                 self.app = Application(backend='win32').start(path, work_dir=self.work)
             else:
                 import win32process
@@ -248,9 +263,17 @@ class DBTool:
         except Exception as ex:
             raise _start_error(ex, exe) from ex
         self.main = self._wait(lambda: [w for w in self.app.windows() if w.class_name().startswith('Afx')
-                                        and w.menu() and w.menu().item_count()], 30, 'main window')[0]
+                                        and self._has_menu(w.handle)], 30, 'main window')[0]
 
     # ------------------------------------------------------------ plumbing
+    def _has_menu(self, h):
+        try:
+            m = self._gui.GetMenu(h)
+            # Wine does not let one program read another one's menu, only see that it has one
+            return bool(m) and (IN_WINE or self._gui.GetMenuItemCount(m) > 0)
+        except Exception:                         # noqa: BLE001 - pywintypes.error: no menu (yet)
+            return False
+
     def _alive(self):
         return self.app.is_process_running()
 
@@ -634,6 +657,8 @@ def build(exe, seg_folder, db_path, name=None, dictionary=None, language='Japane
     """Create db_path (folder\\Name) from seg_folder's dictionary.txt and add every unit. Afterwards the
     pitch the DBTool analysed for each unit is checked; units it read an octave off get their
     fundamental raised and the DB is built once more. hidden: run the DBTool out of sight."""
+    if sys.platform != 'win32':
+        return _build_in_wine(exe, seg_folder, db_path, name, dictionary, language, log, hidden)
     dictionary = os.path.abspath(dictionary or os.path.join(seg_folder, 'dictionary.txt'))
     seg_folder = os.path.abspath(seg_folder)
     if os.path.exists(os.path.abspath(db_path) + '.tree'):
@@ -663,6 +688,35 @@ def build(exe, seg_folder, db_path, name=None, dictionary=None, language='Japane
     from . import growl
     growl.apply_growl_audio(seg_folder, final, log)
     return failed
+
+
+def _build_in_wine(exe, seg_folder, db_path, name, dictionary, language, log, hidden):
+    """build() on Linux: the same function, run by the Windows Python in Wine. On a virtual screen first if
+    hidden; if it gets stuck there, again where the DBTool shows."""
+    from . import wine
+    if not os.path.isfile(exe):
+        raise DBToolError('VocaloidDBTool3.exe not found: %s' % exe)
+    win = wine.to_windows
+    kw = {'exe': win(exe), 'seg_folder': win(seg_folder), 'db_path': win(db_path), 'name': name,
+          'dictionary': win(dictionary) if dictionary else None, 'language': language}
+    errors = {'': DBToolError, 'DBToolError': DBToolError, 'NoFiles': NoFiles, 'DBToolHandoff': DBToolHandoff}
+    if hidden:
+        try:
+            try:
+                return wine.call('dbtool_build', 'build', dict(kw, hidden=True), log, True, errors)
+            except DBToolError as ex:
+                if 'the DBTool exited' not in str(ex):
+                    raise
+                log('%s\n>>> the DBTool crashed in Wine: starting the build again, once' % ex)
+                _remove_db(db_path)
+                return wine.call('dbtool_build', 'build', dict(kw, hidden=True), log, True, errors)
+        except DBToolError as ex:
+            if not os.environ.get('DISPLAY') or 'already exists' in str(ex) or 'missing' in str(ex):
+                raise
+            log('%s\n>>> the background build got stuck, so it runs again where you can see it. '
+                'Leave the DBTool window alone until the log says the DB is built.' % ex)
+        _remove_db(db_path)
+    return wine.call('dbtool_build', 'build', dict(kw, hidden=False), log, False, errors)
 
 
 def _build_passes(exe, seg_folder, db_path, name, dictionary, language, log, hidden):
@@ -701,6 +755,8 @@ def _build_fresh(exe, seg_folder, db_path, name, dictionary, language, log, boos
     if that gets stuck, again where the DBTool shows. A shown build that trips over pywinauto losing a
     window ("Invalid window handle") starts over once."""
     plan = (['hidden'] if hidden else []) + ['shown', 'shown']
+    if hidden and VIRTUAL:
+        plan = ['hidden']                    # nobody would see a shown one: _build_in_wine starts that
     seg_dict = os.path.join(seg_folder, 'dictionary.txt')
     for k, where in enumerate(plan):
         work = _mkdtemp('dbtool_seg_')
@@ -724,7 +780,7 @@ def _build_fresh(exe, seg_folder, db_path, name, dictionary, language, log, boos
         except NoHiddenDesktop as ex:
             log('no hidden desktop for the DBTool (%s): it runs where you can see it' % ex)
         except DBToolError as ex:
-            if where != 'hidden':
+            if where != 'hidden' or k == len(plan) - 1:
                 raise
             log('%s\n>>> the background build got stuck, so it runs again where you can see it. '
                 'Leave the DBTool window alone until the log says the DB is built.' % ex)
@@ -845,7 +901,7 @@ def _build(exe, seg_folder, db_path, name, dictionary, language, log, desktop=No
         step = 'Add Articulations To Database'
         failed = t.add_articulations()
     except DBToolError as ex:
-        if (step.startswith(('Add', 'Optimize', 'opening')) and t._alive() and not t.hidden
+        if (step.startswith(('Add', 'Optimize', 'opening')) and t._alive() and not t.hidden and not IN_WINE
                 and not isinstance(ex, NoFiles)):
             # Leave the DBTool open on its list (and its files in place): the user can finish by hand.
             # Closing it here used to delete the folder it was building from, so that failed too.
@@ -855,7 +911,7 @@ def _build(exe, seg_folder, db_path, name, dictionary, language, log, desktop=No
         t.close()
         raise
     except Exception as ex:
-        if t.hidden:
+        if t.hidden or IN_WINE:
             t.close()
             raise DBToolError('%s: %s' % (step, ex)) from ex
         if step.startswith(('Add', 'Optimize', 'opening')) and t._alive():

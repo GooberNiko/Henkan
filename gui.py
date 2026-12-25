@@ -19,17 +19,20 @@ from tkinter import filedialog, messagebox, ttk
 ROOT = os.path.dirname(os.path.abspath(__file__))
 DEVKIT = os.path.dirname(ROOT)
 CLI = os.path.join(ROOT, 'henkan.py')
-_APPDATA = os.environ.get('APPDATA', os.path.expanduser('~'))
-SETTINGS = os.path.join(_APPDATA, 'Henkan', 'gui.json')
-OLD_SETTINGS = os.path.join(_APPDATA, 'utau2vocaloid', 'gui.json')     # read once if SETTINGS isn't there yet
 sys.path.insert(0, ROOT)
+from u2v import osenv          # noqa: E402  (standard library only)
+
+WINDOWS = osenv.WINDOWS
+SETTINGS = os.path.join(osenv.config_dir(), 'gui.json')
+OLD_SETTINGS = os.path.join(osenv.config_dir('utau2vocaloid'), 'gui.json')   # read once if SETTINGS isn't there yet
 
 
 SAVED = ('bank', 'out', 'dict', 'lang', 'colors', 'keep', 'splice', 'fill', 'normalize', 'derive', 'extend_dict',
          'extras', 'evec_map', 'evec_phonemes', 'custom_extras', 'evec_vowels', 'v_mode', 'growl_on', 'growl_src',
          'merge_groups', 'brighten', 'avoid', 'db_name', 'db_path', 'db_lang', 'dbtool', 'dbtool_hidden',
          'pkg_db', 'pkg_name', 'pkg_compid', 'pkg_out', 'pkg_editor', 'pkg_dest', 'pkg_devini',
-         'v3v2_name', 'v3v2_lang', 'sections', 'geometry', 'tab')
+         'v3v2_name', 'v3v2_lang', 'sections', 'geometry', 'tab',
+         'oe_name', 'dv_out', 'dv_build', 'dv_toolbox', 'dv_install', 'nn_dest')
 
 V3V2_BROWSE_FOLDER = 'Browse for a voicebank folder…'
 V3V2_BROWSE_TREE = 'Browse for a developer-kit .tree…'
@@ -38,7 +41,41 @@ V3V2_PACK_DB = "Use the Pack tab's built DB (.tree)…"
 # ヴ choices: the label's first word is the --v-mode value
 V_MODE_LABELS = ('auto — v when the bank has ヴ', "v — own phonemes v, v'", "b — sing it as b, b'")
 
-UI_FONT, UI_FONT_BOLD = 'Segoe UI', 'Segoe UI Semibold'
+UI_FONT, UI_FONT_BOLD, MONO_FONT = 'Segoe UI', 'Segoe UI Semibold', 'Consolas'
+
+
+def bold(size):
+    """The semibold UI font on Windows; elsewhere the desktop's own font in bold (App picks it at start)."""
+    return (UI_FONT_BOLD, size) if WINDOWS else (UI_FONT, size, 'bold')
+
+
+def desktop_fonts(root):
+    """Segoe UI and Consolas only exist on Windows: use what the Linux desktop has."""
+    global UI_FONT, MONO_FONT
+    if not WINDOWS:
+        from tkinter import font
+        UI_FONT = font.nametofont('TkDefaultFont', root).actual('family')
+        MONO_FONT = font.nametofont('TkFixedFont', root).actual('family')
+
+
+def bind_wheel(widget, fn):
+    """fn(event) for the mouse wheel over any widget, with event.delta set (X11 sends buttons 4 and 5)."""
+    widget.bind_all('<MouseWheel>', fn)
+    if not WINDOWS:
+        def turn(ev, delta):
+            ev.delta = delta
+            fn(ev)
+        widget.bind_all('<Button-4>', lambda ev: turn(ev, 120))
+        widget.bind_all('<Button-5>', lambda ev: turn(ev, -120))
+
+
+def unbind_wheel(widget):
+    for seq in ('<MouseWheel>',) if WINDOWS else ('<MouseWheel>', '<Button-4>', '<Button-5>'):
+        widget.unbind_all(seq)
+
+
+WRENCH = '🔧  ' if WINDOWS else ''             # Linux Tk fonts often lack it
+PROMPT = 'press Yes on the Windows prompt' if WINDOWS else 'wait for the log to say it is installed'
 INK, INK_SOFT = '#1d2230', '#a7adbd'          # header band
 ACCENT = '#d6336c'
 HINT, INFO = '#6b7280', '#374151'
@@ -58,8 +95,8 @@ class ScrollFrame(ttk.Frame):
         self._win = self.canvas.create_window((0, 0), window=self.body, anchor='nw')
         self.body.bind('<Configure>', self._fit)
         self.canvas.bind('<Configure>', self._fit)
-        self.bind('<Enter>', lambda _e: self.bind_all('<MouseWheel>', self._wheel))
-        self.bind('<Leave>', lambda _e: self.unbind_all('<MouseWheel>'))
+        self.bind('<Enter>', lambda _e: bind_wheel(self, self._wheel))
+        self.bind('<Leave>', lambda _e: unbind_wheel(self))
 
     def _fit(self, _e=None):
         self.canvas.itemconfigure(self._win, width=self.canvas.winfo_width())
@@ -127,10 +164,9 @@ class Runner:
             messagebox.showinfo('Busy', 'Wait for the current step to finish (or press Stop).')
             return
         self.app.log('\n$ %s\n' % ' '.join('"%s"' % c if ' ' in c else c for c in cmd[1:]), 'cmd')
-        flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
         self.proc = subprocess.Popen(cmd, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                      stdin=subprocess.DEVNULL, text=True, encoding='utf-8',
-                                     errors='replace', bufsize=1, creationflags=flags)
+                                     errors='replace', bufsize=1, **osenv.new_group())
         self.done, self.title = done, title
         self.app.set_busy(title)
         threading.Thread(target=self._read, args=(self.proc,), daemon=True).start()
@@ -168,8 +204,10 @@ class Runner:
         if not self.proc:
             return
         # the build drives the DBTool and the render the dev editor: end the whole process tree
-        subprocess.run(['taskkill', '/T', '/F', '/PID', str(self.proc.pid)], capture_output=True,
-                       creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        osenv.end_tree(self.proc)
+        if not WINDOWS:
+            from u2v import wine                  # what it started in Wine is not in its process tree
+            wine.stop_prefix()
         self.app.log('stopped\n', 'err')
 
 
@@ -177,6 +215,7 @@ class App(tk.Tk):
     def __init__(self):
         super().__init__()
         from u2v import __version__
+        desktop_fonts(self)
         self.title('変換 Henkan ' + __version__)
         self._set_icon()
         self.geometry('960x900')
@@ -196,6 +235,7 @@ class App(tk.Tk):
 
     # ------------------------------------------------------------------ state
     def _vars(self):
+        from u2v.deepvocal_build import DEEPVOCAL, TOOLBOX
         S, B, I = tk.StringVar, tk.BooleanVar, tk.IntVar
         self.v.update(bank=S(), out=S(), dict=S(), lang=S(value='auto'), colors=S(value='main'), keep=I(value=1),
                       splice=B(value=True), fill=B(value=True), normalize=B(value=True), derive=B(value=True),
@@ -208,6 +248,10 @@ class App(tk.Tk):
                       pkg_db=S(), pkg_name=S(), pkg_compid=S(), pkg_out=S(), pkg_editor=S(),
                       pkg_dest=S(), pkg_devini=B(value=False),
                       v3v2_src=S(), v3v2_name=S(), v3v2_lang=S(value='Auto'),
+                      oe_name=S(), dv_out=S(), dv_build=B(value=True),
+                      dv_toolbox=S(value=TOOLBOX),
+                      dv_install=S(value=DEEPVOCAL if os.path.isdir(DEEPVOCAL) else ''),
+                      nn_dest=S(),
                       dbtool=S(value=os.path.join(DEVKIT, 'VocaloidDBTool3.exe')), dbtool_hidden=B(value=True))
         self.status = S(value='Ready')
         self.info = S(value='Choose an UTAU voicebank folder.')
@@ -253,25 +297,28 @@ class App(tk.Tk):
     # --------------------------------------------------------------------- UI
     def _ui(self):
         style = ttk.Style(self)
-        if 'vista' in style.theme_names():
-            style.theme_use('vista')
-        style.configure('Head.TLabel', font=(UI_FONT_BOLD, 10))
-        style.configure('Sec.TLabel', font=(UI_FONT_BOLD, 10), foreground=INK)
+        for theme in ('vista', 'clam'):
+            if theme in style.theme_names():
+                style.theme_use(theme)
+                break
+        self.configure(background=style.lookup('TFrame', 'background'))
+        style.configure('Head.TLabel', font=bold(10))
+        style.configure('Sec.TLabel', font=bold(10), foreground=INK)
         style.configure('Hint.TLabel', foreground=HINT)
         style.configure('Info.TLabel', foreground=INFO)
         style.configure('Rec.TLabel', foreground='#15803d')
         style.configure('Splice.TLabel', foreground='#b45309')
-        style.configure('Accent.TButton', font=(UI_FONT_BOLD, 9), padding=(16, 5))
+        style.configure('Accent.TButton', font=bold(9), padding=(16, 5))
         style.configure('Big.TButton', padding=(12, 4))
         style.configure('TNotebook.Tab', padding=(12, 4))
 
-        style.configure('Step.TLabel', font=(UI_FONT_BOLD, 13), foreground=INK)
-        style.configure('Num.TLabel', font=(UI_FONT_BOLD, 13), foreground=ACCENT)
+        style.configure('Step.TLabel', font=bold(13), foreground=INK)
+        style.configure('Num.TLabel', font=bold(13), foreground=ACCENT)
         style.configure('Easy.TLabel', font=(UI_FONT, 10))
         style.configure('Good.TLabel', font=(UI_FONT, 10), foreground='#15803d')
         style.configure('Bad.TLabel', font=(UI_FONT, 10), foreground='#c2410c')
         style.configure('Wait.TLabel', font=(UI_FONT, 10), foreground=HINT)
-        style.configure('Go.TButton', font=(UI_FONT_BOLD, 12), padding=(24, 10))
+        style.configure('Go.TButton', font=bold(12), padding=(24, 10))
 
         self._header()
 
@@ -309,6 +356,7 @@ class App(tk.Tk):
         nb.add(self._tab_build(nb), text='②  Build singer DB')
         nb.add(self._tab_pack(nb), text='③  Pack & Install')
         nb.add(self._tab_v3v2(nb), text='④  V3 → V2 backport')
+        nb.add(self._tab_others(nb), text='⑤  Other editors')
         try:
             nb.select(int(self.v['tab'].get()))
         except (ValueError, tk.TclError):
@@ -318,7 +366,7 @@ class App(tk.Tk):
 
         lf = ttk.Frame(pw, padding=(0, 6, 0, 0))
         pw.add(lf, weight=1)
-        self.text = tk.Text(lf, wrap='word', font=('Consolas', 9), height=8, relief='flat', padx=8, pady=6,
+        self.text = tk.Text(lf, wrap='word', font=(MONO_FONT, 9), height=8, relief='flat', padx=8, pady=6,
                             background='#1e1e1e', foreground='#d4d4d4', insertbackground='#d4d4d4')
         sb = ttk.Scrollbar(lf, command=self.text.yview)
         self.text.configure(yscrollcommand=sb.set)
@@ -385,7 +433,7 @@ class App(tk.Tk):
         b.columnconfigure(3, weight=1)
         self.easy_checks = {}
         for r, (key, name) in enumerate((('dbtool', 'DBTool'), ('dict', 'Dictionary'), ('pkgs', 'Packages'),
-                                         ('runtime', 'VC++ 2008'), ('editor', 'Editor'))):
+                                         ('runtime', 'VC++ 2008' if WINDOWS else 'Wine'), ('editor', 'Editor'))):
             ttk.Label(b, text=name, style='Easy.TLabel', width=11).grid(row=r, column=0, sticky='w', pady=2)
             lb = ttk.Label(b, style='Wait.TLabel', wraplength=560, justify='left')
             lb.grid(row=r, column=1, sticky='w')
@@ -424,11 +472,11 @@ class App(tk.Tk):
         self.easy_install = ttk.Button(ib, text='Install', style='Accent.TButton', command=self.easy_do_install,
                                        state='disabled')
         self.easy_install.pack(side='left')
-        self.easy_fixer = ttk.Button(ib, text='🔧  Fixer Upper', command=lambda: self.fixer_check(easy=True),
+        self.easy_fixer = ttk.Button(ib, text=WRENCH + 'Fixer Upper', command=lambda: self.fixer_check(easy=True),
                                      state='disabled')
         self.easy_fixer.pack(side='left', padx=8)
-        self.easy_done = tk.StringVar(value='Make the voicebank first (step 3). Windows asks for permission '
-                                            'when you install.')
+        self.easy_done = tk.StringVar(value='Make the voicebank first (step 3).%s' % (
+            ' Windows asks for permission when you install.' if WINDOWS else ''))
         ttk.Label(b, textvariable=self.easy_done, style='Hint.TLabel', wraplength=640, justify='left').grid(
             row=2, column=0, columnspan=3, sticky='w', pady=(6, 0))
 
@@ -491,11 +539,8 @@ class App(tk.Tk):
                                 self._easy_install_packages, 'Install')
         if getattr(self, '_easy_vc', None) is None:              # the registry scan: once, not per keystroke
             from u2v import setup_checks
-            self._easy_vc = setup_checks.vcredist_installed()
-        ready &= self._easy_set('runtime', self._easy_vc,
-                                'Microsoft Visual C++ 2008 runtime (x86) installed' if self._easy_vc else
-                                'Microsoft Visual C++ 2008 runtime (x86) missing: the DBTool cannot start '
-                                'without it.', self.open_setup, 'Run Setup')
+            self._easy_vc = setup_checks.build_ready()
+        ready &= self._easy_set('runtime', self._easy_vc[0], self._easy_vc[1], self.open_setup, 'Run Setup')
         if not getattr(self, '_easy_eds', None):                 # the registry scan: once, not per keystroke
             self._easy_eds = self._editors()
         eds = self._easy_eds
@@ -521,7 +566,7 @@ class App(tk.Tk):
     @staticmethod
     def _missing_packages():
         import importlib.util
-        need = ['numpy'] + (['pywinauto', 'win32gui'] if sys.platform == 'win32' else [])
+        need = ['numpy'] + (['pywinauto', 'win32gui'] if WINDOWS else [])
         return [m for m in need if importlib.util.find_spec(m) is None]
 
     def _easy_install_packages(self):
@@ -571,6 +616,7 @@ class App(tk.Tk):
             self._easy_mark(key, 'todo')
         self.easy_install.configure(state='disabled')
         self.easy_fixer.configure(state='disabled')
+        self._glitches = 0
         self.easy_done.set('Working… you can keep using the PC.')
         self._easy_next('convert')
 
@@ -604,8 +650,11 @@ class App(tk.Tk):
         self._easy_check()
         self.easy_install.configure(state='normal')
         self.easy_fixer.configure(state='normal')
-        self.easy_done.set('Your voicebank "%s" is ready. Press Install, then press Yes on the Windows '
-                           'prompt. Something sounds off? Fixer Upper finds and fixes it.' % self.v['pkg_name'].get())
+        n = getattr(self, '_glitches', 0)
+        self.easy_done.set('Your voicebank "%s" is ready. Press Install, then %s. %s'
+                           % (self.v['pkg_name'].get(), PROMPT, 'Henkan found %d sound%s that will glitch: press Fixer Upper '
+                              'to fix them first.' % (n, '' if n == 1 else 's') if n else
+                              'Something sounds off? Fixer Upper finds and fixes it.'))
         self.log('Voicebank ready: %s\n' % self.package_dir(), 'ok')
 
     def step_ended(self, code):
@@ -622,14 +671,15 @@ class App(tk.Tk):
 
     def easy_do_install(self):
         self._fill_pkg_dest(self._editor_pick() or {})
-        self.install()
-        self.easy_done.set('After the Windows prompt and its window finish, open your VOCALOID editor: '
-                           'the singer is called "%s".' % self.v['pkg_name'].get())
+        if self.install():
+            self.easy_done.set('%s, open your VOCALOID editor: the singer is called "%s".' % (
+                'After the Windows prompt and its window finish' if WINDOWS else 'Installed. Now',
+                self.v['pkg_name'].get()))
 
     def _set_icon(self):
         """The Henkan logo in the title bar and the taskbar."""
         try:
-            if sys.platform == 'win32':
+            if WINDOWS:
                 import ctypes          # own taskbar button (not python.exe's) so the logo shows there too
                 ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID('GooberNiko.Henkan')
                 self.iconbitmap(default=os.path.join(ROOT, 'assets', 'henkan.ico'))
@@ -647,11 +697,11 @@ class App(tk.Tk):
             tk.Label(h, image=self._logo, background=INK).pack(side='left', padx=(14, 10), pady=6)
         except tk.TclError:
             tk.Label(h, text='変換', background=INK, foreground=ACCENT,
-                     font=('Yu Gothic UI', 22, 'bold')).pack(side='left', padx=(16, 8), pady=6)
+                     font=('Yu Gothic UI' if WINDOWS else UI_FONT, 22, 'bold')).pack(side='left', padx=(16, 8), pady=6)
         t = tk.Frame(h, background=INK)
         t.pack(side='left')
         tk.Label(t, text='Henkan', background=INK, foreground='#ffffff',
-                 font=(UI_FONT_BOLD, 14)).pack(anchor='w')
+                 font=bold(14)).pack(anchor='w')
         tk.Label(t, text='UTAU bank → VOCALOID singer DB → installed voicebank   ·   V3/V4 → VOCALOID2',
                  background=INK, foreground=INK_SOFT, font=(UI_FONT, 9)).pack(anchor='w')
         tk.Label(h, text='v' + __version__, background=INK, foreground=INK_SOFT,
@@ -859,7 +909,7 @@ class App(tk.Tk):
         b.grid(row=3, column=0, sticky='w')
         ttk.Button(b, text='Build DB', style='Accent.TButton', command=self.build).pack(side='left')
         ttk.Button(b, text='Convert + Build', command=lambda: self.convert(then=self.build)).pack(side='left', padx=6)
-        g = self._group(f, 4, '🔧  Fixer Upper')
+        g = self._group(f, 4, WRENCH + 'Fixer Upper')
         g.columnconfigure(0, weight=1)
         ttk.Label(g, text='Reads what the DBTool made of every unit (missing units, buzzing octave errors, unstable '
                           'pitch), listens for mix-ups (a vowel that sounds like another), clicks, clipping, noise and '
@@ -905,8 +955,85 @@ class App(tk.Tk):
         ttk.Button(b2, text='Install', style='Accent.TButton', command=self.install).pack(side='left')
         ttk.Button(b2, text='Uninstall', command=self.uninstall).pack(side='left', padx=6)
         self._hint(g, 5, 'Install/Uninstall touch Program Files and the registry, so Windows asks for '
-                         'permission (UAC) first.')
+                         'permission (UAC) first.' if WINDOWS else
+                   "Installs into the Wine prefix the editor is in. Browse… to it if it isn't listed "
+                   '(…/drive_c/Program Files (x86)/VOCALOID4/Editor).')
         return f
+
+    def _tab_others(self, nb):
+        """DeepVocal and NiaoNiao: the same converted folder, exported for two other singing synths."""
+        f = ttk.Frame(nb, padding=12)
+        f.columnconfigure(0, weight=1)
+        self._intro(f, 'Your converted Japanese bank (tab 1) can also sing in DeepVocal and NiaoNiao. Both '
+                       'use the converted folder, so they get the same cleaned, level-matched sounds.')
+        g = self._group(f, 1, 'Bank')
+        self._row(g, 0, 'Converted folder', self.v['out'], self.pick_out)
+        self._row(g, 1, 'Singer name', self.v['oe_name'], width=30)
+        g = self._group(f, 2, 'DeepVocal')
+        self._row(g, 0, 'Output folder', self.v['dv_out'], lambda: self._pick_dir('dv_out', 'Folder for the '
+                                                                                  'DeepVocal source'))
+        ttk.Checkbutton(g, text='Build the singer with DeepVocal ToolBox (hidden, a few seconds per sound)',
+                        variable=self.v['dv_build']).grid(row=1, column=1, sticky='w', padx=6, pady=3)
+        self._row(g, 2, 'DeepVocal ToolBox', self.v['dv_toolbox'], lambda: self._pick_exe(
+            'dv_toolbox', 'DeepVocalToolBox.exe'))
+        self._row(g, 3, 'Install into DeepVocal', self.v['dv_install'], lambda: self._pick_dir(
+            'dv_install', 'The DeepVocal folder (the one with DeepVocal.exe)'))
+        self._hint(g, 4, 'Leave it empty to only build. Without ToolBox: open the .dvtb it writes in DeepVocal '
+                         'ToolBox, Function → Build Voice Bank.')
+        ttk.Button(g, text='Export for DeepVocal', style='Accent.TButton', command=self.export_deepvocal).grid(
+            row=5, column=1, sticky='w', padx=6, pady=(6, 2))
+        g = self._group(f, 3, 'NiaoNiao')
+        self._row(g, 0, 'NiaoNiao folder', self.v['nn_dest'], lambda: self._pick_dir(
+            'nn_dest', 'The NiaoNiao folder (the one with Niao.exe), or any folder'))
+        self._hint(g, 1, "NiaoNiao's own folder installs the bank (into its src folder); any other folder "
+                         'gets one to copy there. Lyrics: romaji (ka, shi, tsu, n).')
+        ttk.Button(g, text='Export for NiaoNiao', style='Accent.TButton', command=self.export_niaoniao).grid(
+            row=2, column=1, sticky='w', padx=6, pady=(6, 2))
+        return f
+
+    def _pick_dir(self, key, title):
+        d = filedialog.askdirectory(title=title)
+        if d:
+            self.v[key].set(os.path.normpath(d))
+
+    def _pick_exe(self, key, name):
+        p = filedialog.askopenfilename(title=name, filetypes=[(name, name), ('Programs', '*.exe')])
+        if p:
+            self.v[key].set(os.path.normpath(p))
+
+    def _other_bank(self):
+        out = self.v['out'].get()
+        if not out or not os.path.exists(os.path.join(out, 'manifest.csv')):
+            messagebox.showwarning('Other editors', 'Convert the bank first (tab 1), then point at its '
+                                                    'converted folder.')
+            return None, None
+        name = self.v['oe_name'].get().strip() or self.v['db_name'].get().strip() \
+            or os.path.basename(os.path.normpath(out)).replace('_seg', '')
+        self.v['oe_name'].set(name)
+        return out, name
+
+    def export_deepvocal(self):
+        out, name = self._other_bank()
+        if not out:
+            return
+        dest = self.v['dv_out'].get() or os.path.join(os.path.dirname(os.path.normpath(out)), name + '_DeepVocal')
+        self.v['dv_out'].set(dest)
+        args = [out, dest, '--name', name]
+        if self.v['dv_build'].get():
+            args += ['--build', '--toolbox', self.v['dv_toolbox'].get()]
+            if self.v['dv_install'].get():
+                args += ['--install', self.v['dv_install'].get()]
+        self._save()
+        self.runner.start(self._py(CLI, 'deepvocal', *args), 'DeepVocal export')
+
+    def export_niaoniao(self):
+        out, name = self._other_bank()
+        if not out:
+            return
+        dest = self.v['nn_dest'].get() or os.path.join(os.path.dirname(os.path.normpath(out)), 'NiaoNiao')
+        self.v['nn_dest'].set(dest)
+        self._save()
+        self.runner.start(self._py(CLI, 'niaoniao', out, dest, '--name', name), 'NiaoNiao export')
 
     def _tab_v3v2(self, nb):
         """V3→V2 backport: convert VOCALOID3/4 banks (or a Pack-tab .tree) for VOCALOID2."""
@@ -950,11 +1077,11 @@ class App(tk.Tk):
 
     @staticmethod
     def _v3v2_api():
-        """The vendored V3V2 engine (needs Windows for the registry parts)."""
+        """The vendored V3V2 engine (installing into VOCALOID2 needs Windows, converting does not)."""
         try:
             from v3v2 import convert, install, sources, tree
         except ImportError as ex:
-            messagebox.showwarning('V3→V2', 'The backport engine needs Windows: %s' % ex)
+            messagebox.showwarning('V3→V2', 'The backport engine did not load: %s' % ex)
             return None
         return convert, install, sources, tree
 
@@ -1121,8 +1248,9 @@ class App(tk.Tk):
             messagebox.showinfo('V3→V2', '%s is already installed.' % name)
             return
         language = self._v3v2_language(folder)
-        self.log('Installing %s as a %s singer (Windows will ask for administrator rights)...'
-                 % (name, install.LANGUAGES[language]))
+        self.log('Installing %s as a %s singer%s...'
+                 % (name, install.LANGUAGES[language],
+                    ' (Windows will ask for administrator rights)' if WINDOWS else ''))
         self.update()
         try:
             install.install(folder, name, language)
@@ -1217,7 +1345,8 @@ class App(tk.Tk):
     @staticmethod
     def open_file(path):
         if path and os.path.exists(path):
-            os.startfile(path)
+            if not osenv.open_path(path):
+                messagebox.showinfo('Open', path)
         else:
             messagebox.showinfo('Not found', '%s does not exist yet.' % (path or 'That'))
 
@@ -1583,7 +1712,7 @@ class App(tk.Tk):
 
         def wheel_off():
             try:
-                top.unbind_all('<MouseWheel>')
+                unbind_wheel(top)
             except tk.TclError:
                 pass
 
@@ -1791,11 +1920,29 @@ class App(tk.Tk):
         if not self.v['pkg_out'].get():
             self.v['pkg_out'].set(os.path.join(os.path.dirname(db), 'package'))
         self.log('Next: ③ Pack & Install packs %s into a voicebank.\n' % db, 'ok')
+        self._glitches = self._built_check()
+
+    def _built_check(self):
+        """How many glitches the check after the build found in what the DBTool made (0 if none or no report)."""
+        from u2v import fixer
+        try:
+            findings, _ = fixer.load_report(self.v['out'].get().strip())
+        except (OSError, ValueError, KeyError, TypeError):
+            return 0
+        n = sum(1 for f in findings if f.kind in fixer.DB_KINDS)
+        if n:
+            self.log('Henkan read what the DevKit made of every sound: %d will glitch (%s). Fixer Upper fixes '
+                     'them.\n' % (n, ', '.join('%s %d' % (fixer.KINDS[k][0].lower(), c) for k, c in
+                                              fixer.summary(findings).items() if k in fixer.DB_KINDS)), 'warn')
+        else:
+            self.log('Henkan read what the DevKit made of every sound: no glitches found.\n', 'ok')
+        return n
 
     # ------------------------------------------------------------ fixer upper
     FIX_WORDS = {'rebuild': 'rebuild the DB', 'boost': 'raise the fundamental', 'avoid': 'rebuild from other '
                  'recordings', 'restore': 'take the recording back', 'declip': 'repair the peaks',
                  'declick': 'smooth it', 'dc': 're-centre', 'denoise': 'quiet the silence', 'gain': 'match the volume',
+                 'remark': 'move the mark into the full part',
                  '': 'by ear'}
 
     def _fixer_paths(self):
@@ -1951,7 +2098,7 @@ class App(tk.Tk):
         ttk.Combobox(row, textvariable=lang, values=langs, width=12,
                      state='readonly').pack(side='left', padx=6)
         cand = tk.StringVar()
-        show = ttk.Label(top, textvariable=cand, font=('Consolas', 16, 'bold'), padding=(10, 6, 10, 0))
+        show = ttk.Label(top, textvariable=cand, font=(MONO_FONT, 16, 'bold'), padding=(10, 6, 10, 0))
         show.pack(anchor='w')
         status = tk.StringVar()
         status_lb = ttk.Label(top, textvariable=status, wraplength=500, padding=(10, 0, 10, 0))
@@ -2024,13 +2171,13 @@ class App(tk.Tk):
         crow.pack(fill='x')
         ttk.Label(crow, text='Or paste one:').pack(side='left')
         custom = tk.StringVar()
-        ttk.Entry(crow, textvariable=custom, width=20, font=('Consolas', 11)).pack(side='left', padx=6)
+        ttk.Entry(crow, textvariable=custom, width=20, font=(MONO_FONT, 11)).pack(side='left', padx=6)
         ttk.Button(crow, text='Check', command=lambda: _show(custom.get())).pack(side='left')
         rrow = ttk.Frame(top, padding=(10, 6, 10, 0))
         rrow.pack(fill='x')
         ttk.Label(rrow, text='Or raw (14 chars):').pack(side='left')
         raw = tk.StringVar()
-        ttk.Entry(rrow, textvariable=raw, width=20, font=('Consolas', 11)).pack(side='left', padx=6)
+        ttk.Entry(rrow, textvariable=raw, width=20, font=(MONO_FONT, 11)).pack(side='left', padx=6)
         ttk.Button(rrow, text='Encode', command=_encode_raw).pack(side='left')
         end = ttk.Frame(top, padding=(10, 10))
         end.pack(fill='x')
@@ -2188,14 +2335,33 @@ class App(tk.Tk):
         try:
             bat = self._stage_install()
         except Exception as ex:                                    # noqa: BLE001 - show, don't crash
-            return messagebox.showwarning('Install', '%s' % ex)
+            messagebox.showwarning('Install', '%s' % ex)
+            return False
         self._save()
-        self.log('staged: %s\nrequesting administrator rights…\n' % bat)
+        self.log('staged: %s\n' % bat)
+        if not self._run_script(bat, 'Install'):
+            return False
+        self.log('launched %s: press Yes on the Windows prompt, then watch its window.\n' % bat if WINDOWS else
+                 'installed: open the editor and pick the singer.\n', 'ok')
+        return True
+
+    def _run_script(self, bat, title):
+        """Run a generated .bat: with administrator rights on Windows, in the editor's Wine prefix on Linux."""
         try:
-            self._run_as_admin(bat)
+            if WINDOWS:
+                self._run_as_admin(bat)
+            else:
+                from u2v import pack as _pack
+                editor = self._editor_pick()
+                if editor is None:
+                    raise ValueError('Choose the editor first (or Browse… to point at it).')
+                self.log('running it in Wine…\n')
+                self.update()
+                _pack.run_in_wine(bat, editor, log=lambda s: self.log(s + '\n'))
         except Exception as ex:                                    # noqa: BLE001 - show, don't crash
-            return messagebox.showwarning('Install', '%s' % ex)
-        self.log('launched %s: press Yes on the Windows prompt, then watch its window.\n' % bat)
+            messagebox.showwarning(title, '%s' % ex)
+            return False
+        return True
 
     def uninstall(self):
         pkg = self.package_dir()
@@ -2203,11 +2369,8 @@ class App(tk.Tk):
         if not bat or not os.path.exists(bat):
             return messagebox.showwarning('Uninstall', 'No uninstall.bat in %s: pack + stage the install first.'
                                           % (pkg or 'that folder'))
-        try:
-            self._run_as_admin(bat)
-        except Exception as ex:                                    # noqa: BLE001 - show, don't crash
-            return messagebox.showwarning('Uninstall', '%s' % ex)
-        self.log('launched %s: press Yes on the Windows prompt.\n' % bat)
+        if self._run_script(bat, 'Uninstall'):
+            self.log('launched %s: press Yes on the Windows prompt.\n' % bat if WINDOWS else 'uninstalled.\n')
 
 
 def main():

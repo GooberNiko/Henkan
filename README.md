@@ -4,7 +4,7 @@
 
 [![Release](https://img.shields.io/github/v/release/GooberNiko/Henkan)](https://github.com/GooberNiko/Henkan/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
-![Windows](https://img.shields.io/badge/platform-Windows-0078d4)
+![Windows | Linux](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-0078d4)
 ![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-3776ab)
 
 **Your UTAU voicebank, but it's a VOCALOID now. Your V3/V4 banks, but they sing in VOCALOID2.**
@@ -26,7 +26,7 @@ click "Add Articulations" 790 times with your own human finger.
 > ⚠️ **No Yamaha files included.** You need your own VOCALOID3 developer kit (`VocaloidDBTool3.exe` + its
 > phonetic dictionaries). We do not have it, we will not send it, please do not ask the README.
 
-**Jump to:** [Quick start](#-quick-start-the-i-just-want-it-to-sing-path) ·
+**Jump to:** [Quick start](#-quick-start-the-i-just-want-it-to-sing-path) · [Linux](#-linux) ·
 [The window](#%EF%B8%8F-the-window) · [Extras](#%EF%B8%8F-extras--transitions-breaths-rolled-r-end-breaths-anything) ·
 [ヴ](#🅥-ヴ-gets-a-real-v-v-and-v) · [Voice colours](#-voice-colours-evec) ·
 [Pack & Install](#-pack--install-tab-3-your-bank-in-a-real-editor) ·
@@ -56,6 +56,39 @@ Something red in step 2? Its **Find it…** / **Install** button fixes it. Somet
 what went wrong and what to do, in words.
 
 That's it. That's the README. …okay fine, there's more below.
+
+## 🐧 Linux
+
+"linux support when" "never" (it is now)
+
+```sh
+git clone https://github.com/GooberNiko/Henkan.git
+cd Henkan
+bash install.sh
+```
+
+`install.sh` asks before it installs anything, then gets what is missing with your package manager (apt, dnf,
+pacman or zypper): Python with tkinter, Wine, Xvfb and a Japanese font. Then **Henkan Setup** opens and
+prepares the rest: a Wine setup of Henkan's own in `~/.local/share/henkan`, a Windows Python in it, the
+Visual C++ 2008 runtime, and a menu entry. You still bring your own devkit. Start Henkan from the menu or
+with `./henkan.sh`; `./henkan.sh convert …` is the command line.
+
+- **What runs where:** converting, checking, fixing, packing and the DeepVocal / NiaoNiao exports are plain
+  Python and run natively. Only the DBTool (and DeepVocal ToolBox) runs in Wine, on a virtual screen, so you
+  don't see it. A build gives the same DB as on Windows, but takes longer (a 405-sound bank: 16 minutes).
+- **Wine 10 or newer:** the DBTool crashes in Wine 9. Where the distribution's own Wine is older (Ubuntu 24.04
+  has 9.0), `install.sh` says so and adds the Wine project's package source (dl.winehq.org).
+- **Installing a bank** goes into the Wine prefix your VOCALOID editor lives in. Henkan looks in `~/.wine`,
+  Bottles, Lutris, PlayOnLinux and `$WINEPREFIX`; anywhere else, press **Browse…** and point at the
+  editor's folder, or set `HENKAN_EDITOR_PREFIX`.
+- **Not on Linux yet:** installing a V3→V2 backport into VOCALOID2 (converting one works).
+- `bash install.sh --no-wine` skips Wine if you only want to convert. `--check` lists what is missing,
+  `--yes` asks nothing.
+- Tested on Ubuntu 24.04. The other distributions' package names are in there but untested: if one is
+  wrong, open an issue.
+
+To remove it: delete the Henkan folder, `~/.local/share/henkan`, `~/.config/Henkan` and
+`~/.local/share/applications/henkan.desktop`.
 
 ## 🖥️ The window
 
@@ -236,14 +269,23 @@ stay out. Close VOCALOID2 before installing or uninstalling.
 
 ## 🔧 Fixer Upper (find what went wrong, fix it, rebuild)
 
-After a build, press **🔧 Fixer Upper** (Easy tab, or *Check* on the Build tab). It reads three things
-at once: the converted folder, the singer DB the devkit's DBTool built from it (its pitch analysis,
-frame by frame), and your original UTAU recordings. Then it lists every problem it can find:
+Every build ends with a check: Henkan reads what the devkit's DBTool made of every sound and tells
+you which ones will glitch (the Easy tab says so before you install; `--no-check` skips it on the command
+line). To see the list and fix it, press **🔧 Fixer Upper** (Easy tab, or *Check* on the Build tab). It reads
+three things at once: the converted folder, the singer DB the DBTool built from it, and your original UTAU
+recordings.
+
+The DB part is the DBTool's own analysis: for every 5.8 ms of every sound it stores the pitch and the
+level and frequency of ~350 harmonics. That is what VOCALOID sings from, so wherever that analysis goes
+wrong you hear it, whatever the .wav sounds like. Then it lists every problem it can find:
 
 | Problem | What it means | Fix |
 |---|---|---|
 | Missing | a unit the DBTool silently left out of the DB | rebuild |
-| Octave / Pitch jumps | the DBTool heard the note an octave off, or its pitch wobbles all over | boost the unit and rebuild |
+| Octave / Pitch jumps | the DBTool heard the note an octave off, or a few frames of a vowel slip an octave (a crackle at that syllable) | boost the unit and rebuild |
+| Lost voice | the DBTool heard no voice in part of a vowel: it goes hoarse or crackles there | boost the unit and rebuild |
+| Bad joins | a transition's vowel doesn't match the held vowel VOCALOID joins it to (a dip or jump between notes, e.g. an ending whose vowel already faded at its mark) | move the mark into the full part, or match the volume |
+| Hiccups | the pitch or volume jumps from one frame to the next in the middle of a vowel | take it from another recording (joins Henkan made itself: convert again) |
 | Mix-up | a unit whose vowel sounds like another one (`[t e]` cut from a `てぅ`) | take it from another recording |
 | Damage | the conversion made it worse than the recording (clipping, tone change) | restore it from the recording |
 | Clicks | hard cuts: sound snapping on out of digital silence, or jumps in a held vowel | soft fade / bridge |
@@ -288,6 +330,34 @@ their voices aren't ours to hand out.
 Already converted? `python henkan.py growl "C:\out\MyBank_seg" [--source auto] [--amount 1.0]`, then build
 and pack again.
 
+## 🎤 DeepVocal & NiaoNiao (same bank, other editors)
+
+A converted Japanese bank can also go to two free singing synths. Both use the converted folder, so
+they get everything `convert` did: the boundaries it found, the transitions it spliced for CV banks,
+the matched loudness.
+
+**DeepVocal**: `python henkan.py deepvocal "C:\out\MyBank_seg" "C:\out\MyBank_DV" --name "MyBank"`
+
+- writes `VoiceWav\` (the sound files + `voice.dvcfg`, every sample marked), an empty `Voicedata\`
+  and `MyBank.dvtb`, a DeepVocal ToolBox project with every folder, the pitch and the name filled in
+- add `--build` and Henkan drives DeepVocal ToolBox for you (on a hidden desktop, a few seconds per sound),
+  and `--install "C:\Program Files (x86)\DeepVocal"` copies the finished singer into DeepVocal's
+  `singers` folder. By hand: open the `.dvtb` in DeepVocal ToolBox → *Function → Build Voice Bank* →
+  **Build Voice Model Files**, then **Build Voice Bank**, and copy the singer folder it makes
+- in the window: tab **⑤ Other editors** does both exports from the converted folder of tab 1
+- the samples are DeepVocal's own Japanese ones: CVs (`ka`, `shi`, `n` …) and the vowel endings
+  (`a_k`, `a_a`, `a_-` …) that join them. A bank that never recorded a `[a k']` still gets `a_ky`
+  from its `[a k]`; ヴ falls back to `b` like the stock dictionary
+- `--color main` exports one voice colour (DeepVocal has no colours: export each as its own singer)
+
+**NiaoNiao**: `python henkan.py niaoniao "C:\out\MyBank_seg" "C:\path\to\NIAONiao" --name "MyBank"`
+
+- NiaoNiao sings each note from one recording of the whole syllable, so Henkan makes them: the
+  consonant-to-vowel sound joined (phase aligned, level matched) onto the bank's steady vowel
+- pointed at NiaoNiao's own folder it installs straight into `src\MyBank`; any other folder gets
+  `MyBank\` to copy there yourself. Type the romaji (`ka`, `shi`, `tsu`, `n`) as lyrics
+- one pitch per bank (NiaoNiao has no multi-pitch): the pitch with the most sounds wins
+
 ## 🇬🇧 English banks
 
 Arpasing and X-SAMPA-style banks (e.g. Kasane Teto English: `wE`, `e d`, `- skl`, `oU l-`) convert with
@@ -308,10 +378,10 @@ vowel (`[kh Q@]` is the bank's `[kh Q]`, and a held `Q@` holds `Q`), and ends in
 
 ## 🧰 Requirements
 
-`Install Henkan.bat` / Henkan Setup sorts all of this out (`python installer.py --check` lists what is there
+`Install Henkan.bat` (Linux: `install.sh`) / Henkan Setup sorts all of this out (`python installer.py --check` lists what is there
 and what is missing, `--yes` installs it without the window):
 
-- Windows (the DBTool is a Windows program; `convert` alone runs anywhere)
+- Windows, or Linux with Wine (the DBTool is a Windows program; see [Linux](#-linux))
 - Python 3.10+
 - `pip install -r requirements.txt` (numpy; pywinauto + pywin32 for building)
 - The VOCALOID3 developer kit: `VocaloidDBTool3.exe` + its `Japanese Dictionary` / `English Dictionary`
@@ -327,7 +397,8 @@ and shortcuts keep running.)
 :: 1. convert an UTAU bank
 python henkan.py convert "C:\path\to\UTAU bank" "C:\out\MyBank_seg"
 
-:: 2. build the singer DB with the DBTool (a few minutes, hidden; --show-dbtool to watch it)
+:: 2. build the singer DB with the DBTool (a few minutes, hidden; --show-dbtool to watch it),
+::    then check what it made of every sound (--no-check to skip)
 python henkan.py build "C:\out\MyBank_seg" "C:\out\MyBank\MyBank" --name "MyBank"
 
 :: 3. paranoia
@@ -341,6 +412,10 @@ python henkan.py fixup "C:\out\MyBank_seg" --db "C:\out\MyBank\MyBank" --fix --r
 
 :: 5. stage the install, then run the printed install.bat as administrator
 python henkan.py install "C:\out\package\<CompID>" --editor "C:\Program Files (x86)\VOCALOID4FE"
+
+:: other editors, from the same converted folder (see DeepVocal & NiaoNiao)
+python henkan.py deepvocal "C:\out\MyBank_seg" "C:\out\MyBank_DV" --name "MyBank" --build --install "C:\Program Files (x86)\DeepVocal"
+python henkan.py niaoniao "C:\out\MyBank_seg" "C:\path\to\NIAONiao" --name "MyBank"
 ```
 
 `convert` writes:

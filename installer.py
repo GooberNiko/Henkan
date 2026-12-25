@@ -5,7 +5,7 @@
     python installer.py --check    print what is there and what is missing (exit 1 if something required is)
     python installer.py --yes      install everything missing without asking (no window)
 
-"Install Henkan.bat" starts this (and installs Python first when the PC has none).
+"Install Henkan.bat" (Windows) and install.sh (Linux) start this, and get Python first when the PC has none.
 """
 import os
 import queue
@@ -24,8 +24,11 @@ def cli(fix):
         for key, name, _fn, fixer in S.CHECKS:
             st = res[key]
             if not st.ok and fixer and (st.required or key == 'shortcuts'):
-                print('== %s: %s' % (name, st.text))
-                fixer(print)
+                print('== %s: %s' % (name, st.text), flush=True)
+                try:
+                    fixer(lambda s: print(s, flush=True))
+                except Exception as ex:                  # noqa: BLE001 - say it, go on with the rest
+                    print('failed: %s' % ex)
         res = S.run_checks()
     bad = False
     for key, name, _fn, _fix in S.CHECKS:
@@ -33,9 +36,27 @@ def cli(fix):
         mark = 'ok ' if st.ok else ('-  ' if not st.required else 'NO ')
         bad |= st.required and not st.ok
         print('%s %-18s %s' % (mark, name, st.text))
-    print('\nHenkan is ready: double-click "Henkan GUI.bat" (or the Henkan shortcut).' if not bad else
-          '\nSomething required is missing (NO above). Run "python installer.py" for the setup window.')
+    start = ('double-click "Henkan GUI.bat" (or the Henkan shortcut)' if S.WINDOWS else
+             'run ./henkan.sh (or pick Henkan in your applications menu)')
+    again = '"python installer.py"' if S.WINDOWS else '"bash install.sh"'
+    if not bad:
+        print('\nHenkan is ready: %s.' % start)
+    elif all(res[k].ok or not res[k].required for k in res if k != 'devkit'):
+        print('\nAlmost: only the VOCALOID3 devkit is missing, and Henkan cannot download that. Put the Henkan '
+              'folder inside your devkit folder, or pick VocaloidDBTool3.exe in the window: %s.' % start)
+    else:
+        print('\nSomething required is missing (NO above). Run %s for the setup window.' % again)
     return 1 if bad else 0
+
+
+def fonts(root):
+    """(normal, semibold, fixed-width) font makers: size -> a Tk font. Segoe UI only exists on Windows."""
+    if S.WINDOWS:
+        return (lambda n: ('Segoe UI', n)), (lambda n: ('Segoe UI Semibold', n)), (lambda n: ('Consolas', n))
+    from tkinter import font
+    ui = font.nametofont('TkDefaultFont', root).actual('family')
+    mono = font.nametofont('TkFixedFont', root).actual('family')
+    return (lambda n: (ui, n)), (lambda n: (ui, n, 'bold')), (lambda n: (mono, n))
 
 
 def window():
@@ -48,27 +69,33 @@ def window():
         def __init__(self):
             super().__init__()
             self.title('Henkan Setup')
+            UI, UI_B, MONO = fonts(self)
             self.geometry('820x640')
             self.minsize(700, 520)
             try:
-                if sys.platform == 'win32':
+                if S.WINDOWS:
                     self.iconbitmap(default=os.path.join(ROOT, 'assets', 'henkan.ico'))
             except tk.TclError:
                 pass
             self.q = queue.Queue()
             self.busy = False
             style = ttk.Style(self)
-            if 'vista' in style.theme_names():
-                style.theme_use('vista')
-            style.configure('Name.TLabel', font=('Segoe UI Semibold', 10))
-            style.configure('Good.TLabel', foreground=GOOD, font=('Segoe UI', 10))
-            style.configure('Bad.TLabel', foreground=BAD, font=('Segoe UI', 10))
-            style.configure('Opt.TLabel', foreground=HINT, font=('Segoe UI', 10))
-            style.configure('Go.TButton', font=('Segoe UI Semibold', 11), padding=(20, 8))
+            for theme in ('vista', 'clam'):
+                if theme in style.theme_names():
+                    style.theme_use(theme)
+                    break
+            self.configure(background=style.lookup('TFrame', 'background'))
+            style.configure('Name.TLabel', font=UI_B(10))
+            style.configure('Good.TLabel', foreground=GOOD, font=UI(10))
+            style.configure('Bad.TLabel', foreground=BAD, font=UI(10))
+            style.configure('Opt.TLabel', foreground=HINT, font=UI(10))
+            style.configure('Go.TButton', font=UI_B(11), padding=(20, 8))
 
             head = tk.Frame(self, background=INK)
             head.pack(fill='x')
             try:
+                self.icon = tk.PhotoImage(file=os.path.join(ROOT, 'assets', 'henkan.png'))
+                self.iconphoto(True, self.icon)
                 self.logo = tk.PhotoImage(file=os.path.join(ROOT, 'assets', 'henkan_48.png'))
                 tk.Label(head, image=self.logo, background=INK).pack(side='left', padx=(14, 10), pady=8)
             except tk.TclError:
@@ -76,9 +103,9 @@ def window():
             t = tk.Frame(head, background=INK)
             t.pack(side='left')
             tk.Label(t, text='Henkan Setup', background=INK, foreground='white',
-                     font=('Segoe UI Semibold', 15)).pack(anchor='w')
+                     font=UI_B(15)).pack(anchor='w')
             tk.Label(t, text='Everything Henkan needs, checked and installed for you.', background=INK,
-                     foreground='#a7adbd', font=('Segoe UI', 9)).pack(anchor='w')
+                     foreground='#a7adbd', font=UI(9)).pack(anchor='w')
 
             body = ttk.Frame(self, padding=(18, 14, 18, 6))
             body.pack(fill='x')
@@ -103,12 +130,12 @@ def window():
             self.launch = ttk.Button(bar, text='Open Henkan', command=self.open_henkan)
             self.launch.pack(side='left', padx=10)
             ttk.Button(bar, text='Check again', command=self.refresh).pack(side='right')
-            self.summary = ttk.Label(self, text='', padding=(18, 0, 18, 6), font=('Segoe UI', 10))
+            self.summary = ttk.Label(self, text='', padding=(18, 0, 18, 6), font=UI(10))
             self.summary.pack(fill='x')
 
             lf = ttk.Frame(self, padding=(18, 0, 18, 14))
             lf.pack(fill='both', expand=True)
-            self.text = tk.Text(lf, height=10, wrap='word', font=('Consolas', 9), background='#1e1e1e',
+            self.text = tk.Text(lf, height=10, wrap='word', font=MONO(9), background='#1e1e1e',
                                 foreground='#d4d4d4', relief='flat', padx=8, pady=6)
             sb = ttk.Scrollbar(lf, command=self.text.yview)
             self.text.configure(yscrollcommand=sb.set)
@@ -215,8 +242,8 @@ def window():
                 self.refresh()
 
         def open_henkan(self):
-            subprocess.Popen([S.pythonw(), os.path.join(ROOT, 'gui.py')], cwd=ROOT,
-                             creationflags=getattr(subprocess, 'DETACHED_PROCESS', 0))
+            how = {'creationflags': subprocess.DETACHED_PROCESS} if S.WINDOWS else {'start_new_session': True}
+            subprocess.Popen([S.pythonw(), os.path.join(ROOT, 'gui.py')], cwd=ROOT, **how)
             self.destroy()
 
     Setup().mainloop()
@@ -231,8 +258,12 @@ def main(argv):
     try:
         import tkinter  # noqa: F401
     except ImportError:
-        print('This Python has no tkinter (the window toolkit). Reinstall Python from python.org with '
-              '"tcl/tk and IDLE" ticked, or run:  python installer.py --yes')
+        print('This Python has no tkinter (the window toolkit). %s' % (
+            'Reinstall Python from python.org with "tcl/tk and IDLE" ticked, or run:  python installer.py --yes'
+            if S.WINDOWS else 'Run  bash install.sh  to get it.'))
+        return cli(False)
+    if not S.WINDOWS and not (os.environ.get('DISPLAY') or os.environ.get('WAYLAND_DISPLAY')):
+        print('No screen for the setup window here: showing the checks instead (--yes installs what is missing).')
         return cli(False)
     return window()
 

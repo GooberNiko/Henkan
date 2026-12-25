@@ -256,12 +256,14 @@ def _reg_open(key_path):
 def compids_in_use():
     """Every registered voicebank CompID on this machine (all editor generations)."""
     found = set()
-    if sys.platform != 'win32':
-        return found
     for root in ('HKLM\\SOFTWARE\\VOCALOID4\\DATABASE', 'HKLM\\SOFTWARE\\POCALOID4\\DATABASE',
                  'HKLM\\SOFTWARE\\VOCALOID2\\DATABASE\\VOICE',
                  'HKLM\\SOFTWARE\\VOCALOID3\\DATABASE\\VOICE2',
                  'HKLM\\SOFTWARE\\VOCALOID3\\DATABASE\\VOICE3'):
+        if sys.platform != 'win32':              # the editors' registries, in their Wine prefixes
+            from . import wine
+            found.update(name for _prefix, name, _vals in wine.reg_children(root))
+            continue
         try:
             with _reg_open(root) as k:
                 import winreg
@@ -278,8 +280,13 @@ def compids_in_use():
 
 
 def registered_name(compid):
-    """The BankName a V4 registration of this ID carries, or None (not registered / not V4 / not Windows)."""
+    """The BankName a V4 registration of this ID carries, or None (not registered / not V4)."""
     if sys.platform != 'win32':
+        from . import wine
+        for root in ('HKLM\\SOFTWARE\\VOCALOID4\\DATABASE', 'HKLM\\SOFTWARE\\POCALOID4\\DATABASE'):
+            for _prefix, cid, vals in wine.reg_children(root):
+                if cid == compid and 'BANKNAME' in vals:
+                    return vals['BANKNAME']
         return None
     import winreg
     for root in ('HKLM\\SOFTWARE\\VOCALOID4\\DATABASE', 'HKLM\\SOFTWARE\\POCALOID4\\DATABASE'):

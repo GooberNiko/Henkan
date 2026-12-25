@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """Henkan 変換: port an UTAU voicebank (VCV, CVVC or CV; Japanese, or English Arpasing) to a VOCALOID
-singer DB, pack it, install it.
+singer DB, pack it, install it. Japanese banks also export to DeepVocal and NiaoNiao.
 
     python henkan.py convert "<UTAU bank folder>" "<output folder>" [options]
     python henkan.py validate "<output folder>" [--dict ...]
-    python henkan.py build "<output folder>" "<DB folder>/<Name>" [--name "Singer"]
+    python henkan.py build "<output folder>" "<DB folder>/<Name>" [--name "Singer"] [--no-check]
     python henkan.py pack "<DB folder>/<Name>" [--out <dir>] [--name Voice] [--compid ID]
     python henkan.py install <package> --editor "<editor folder>"
     python henkan.py fixup "<output folder>" [--db "<DB folder>/<Name>"] [--fix] [--rebuild]
+    python henkan.py deepvocal "<output folder>" "<DeepVocal folder>" [--name "Singer"]
+    python henkan.py niaoniao "<output folder>" "<NiaoNiao folder>" --name "Singer"
 
 The output folder holds <name>.wav/.trans/.seg/.as<N> files. Point the DBTool's
 "Segmentate Folder" (WavefilePath) at it, then run the DB build steps.
@@ -112,6 +114,8 @@ def main():
     b.add_argument('--name', help='singer name written to singer.inf')
     b.add_argument('--dbtool', default=os.path.join(DEVKIT, 'VocaloidDBTool3.exe'))
     b.add_argument('--language', default='Japanese', choices=['Japanese', 'English', 'Spanish'])
+    b.add_argument('--no-check', action='store_true',
+                   help="don't read what the DBTool made of every unit afterwards (the Fixer Upper check)")
     b.add_argument('--show-dbtool', action='store_true',
                    help='run the DBTool where you can see it (default: in the background, on a hidden desktop)')
     p = sub.add_parser('pack', help='pack a built singer DB into a voicebank package (.ddb + .ddi + .vvd)')
@@ -150,6 +154,25 @@ def main():
     f.add_argument('--language', default=None, choices=['Japanese', 'English', 'Spanish'])
     f.add_argument('--show-dbtool', action='store_true')
     f.add_argument('--no-source', action='store_true', help="don't compare units with the original recordings")
+    dv = sub.add_parser('deepvocal', help='export a converted folder as a DeepVocal voicebank source '
+                                          '(wavs + voice.dvcfg + a ToolBox project)')
+    dv.add_argument('out', help='the converted folder (from convert)')
+    dv.add_argument('dest', help='folder to write the DeepVocal source into')
+    dv.add_argument('--name', default=None, help='singer name (default: the dest folder name)')
+    dv.add_argument('--color', default=None, metavar='COLOUR',
+                    help='only this voice colour (as the converted folder names it, e.g. main)')
+    dv.add_argument('--build', action='store_true',
+                    help='also build the models and the singer with DeepVocal ToolBox (hidden; takes a while)')
+    dv.add_argument('--toolbox', default=None, help='DeepVocalToolBox.exe (default: its usual install folder)')
+    dv.add_argument('--install', default=None, metavar='DEEPVOCAL_FOLDER',
+                    help='with --build: copy the singer into this DeepVocal folder\'s singers folder')
+    dv.add_argument('--show-toolbox', action='store_true', help='with --build: run the ToolBox where you can see it')
+    nn = sub.add_parser('niaoniao', help='export a converted folder as a NiaoNiao voicebank')
+    nn.add_argument('out', help='the converted folder (from convert)')
+    nn.add_argument('dest', help='folder to write the bank into (dest/<name>); NiaoNiao\'s own folder '
+                                 'installs it (its src folder)')
+    nn.add_argument('--name', required=True, help='singer name')
+    nn.add_argument('--color', default=None, metavar='COLOUR', help='only this voice colour (e.g. main)')
     d = sub.add_parser('compid', help="suggest or check a voicebank CompID (the bank's ID card)")
     d.add_argument('--lang', default='Japanese',
                    choices=['Japanese', 'Chinese', 'English', 'Korean', 'Spanish', 'Other'],
@@ -239,11 +262,17 @@ def main():
                 if not a.db:
                     print('error: --dev-ini needs --db "<built DB folder/Name>"')
                     return 2
-                _pack.write_dev_slot(ed['root'], a.db, a.name)
+                bat = _pack.write_dev_slot(ed['root'], a.db, a.name)
+                if os.name != 'nt':
+                    _pack.run_in_wine(bat, ed)
                 print('dev slot added: restart the dev editor to see it')
                 return 0
-            _pack.install_package(a.package, ed, dest=a.dest, compid=a.compid, name=a.name,
-                                  db_version=a.db_version, log=print)
+            bat, _dest = _pack.install_package(a.package, ed, dest=a.dest, compid=a.compid, name=a.name,
+                                               db_version=a.db_version, log=print)
+            if os.name != 'nt':
+                _pack.run_in_wine(bat, ed)
+                print('installed: open the editor and pick the singer')
+                return 0
         except _pack.PackError as ex:
             print('error: %s' % ex)
             return 1
@@ -283,10 +312,32 @@ def main():
             print('error: %s' % ex)
             return 1
         print('DB built: %s%s' % (a.db, '' if not failed else ' (%d files not added)' % len(failed)))
+        if not a.no_check:
+            check_built(a.out, a.db)
         return 1 if failed else 0
 
     if a.cmd == 'fixup':
         return fixup(a)
+
+    if a.cmd in ('deepvocal', 'niaoniao'):
+        from u2v import deepvocal as _dv, niaoniao as _nn
+        try:
+            if a.cmd == 'deepvocal':
+                name = a.name or os.path.basename(os.path.normpath(a.dest))
+                _dv.export(a.out, a.dest, name, color=a.color)
+                if a.build:
+                    from u2v import deepvocal_build as _dvb
+                    _dvb.build(a.toolbox or _dvb.TOOLBOX, a.dest, name, hidden=not a.show_toolbox,
+                               install=a.install)
+            else:
+                dest = a.dest
+                if os.path.exists(os.path.join(dest, 'Niao.exe')):
+                    dest = os.path.join(dest, 'src')          # NiaoNiao's own folder: install it
+                _nn.export(a.out, dest, a.name, color=a.color)
+        except (ValueError, OSError, RuntimeError) as ex:     # RuntimeError: the ToolBox (ToolBoxError)
+            print('error: %s' % ex)
+            return 1
+        return 0
 
     if a.cmd == 'growl':
         from u2v import fixer, growl as _growl
@@ -401,6 +452,30 @@ def _reconvert(out, avoid):
     print('converting again without those recordings: %s' % ', '.join('[%s]' % u for u in avoid))
     r = subprocess.run([sys.executable, os.path.abspath(__file__), 'convert'] + argv)
     return r.returncode == 0
+
+
+def check_built(out, db):
+    """After a build: read the DBTool's analysis of every unit and say what will glitch (the Fixer Upper's
+    check; its report is what the window's Fixer Upper shows)."""
+    from u2v import fixer
+    print('\n>>> checking what the DBTool made of every unit')
+    try:
+        findings = fixer.diagnose(out, db, log=lambda s: None)
+    except Exception as ex:                             # noqa: BLE001 - the build itself went fine
+        print('(check skipped: %s)' % ex)
+        return
+    fixer.save_report(findings, out, db)
+    glitchy = [f for f in findings if f.kind in fixer.DB_KINDS]
+    if not findings:
+        print('nothing found: this voice is in good shape')
+        return
+    for k, n in fixer.summary(findings).items():
+        print('  %-28s %d' % (fixer.KINDS[k][0], n))
+    if glitchy:
+        print('%d of them come from what the DBTool made of the units: they are the glitches you hear.'
+              % len(glitchy))
+    print('report: %s' % os.path.join(out, fixer.REPORT_TXT))
+    print('fix them: python henkan.py fixup "%s" --db "%s" --fix --rebuild' % (out, db))
 
 
 def fixup(a):
