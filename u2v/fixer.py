@@ -3,8 +3,8 @@
 It reads three things:
 
 * the converted folder (every unit's .wav, its .seg phoneme times and manifest.csv),
-* the singer DB the DBTool built from it (which units made it in, and the pitch the DBTool analysed for
-  every frame of every unit),
+* the singer DB the DBTool built from it (which units made it in, and the pitch, loudness and spectrum
+  the DBTool analysed for every 5.8 ms frame of every unit: see dbframes),
 * the original UTAU recordings each unit was cut from,
 
 and looks for:
@@ -15,6 +15,11 @@ kind           what it means                                                    
 missing        the DBTool left a unit out of the DB                                rebuild
 octave         the DBTool analysed a unit an octave off (it buzzes)                raise the fundamental
 pitch-jumps    the DBTool's pitch jumps around inside a unit (crackles, warbles)  raise the fundamental
+dropout        the DBTool heard no voice in part of a vowel (hoarse, crackles)     raise the fundamental
+join           a transition's vowel edge doesn't match its held vowel (a dip or    move the mark into the
+               jump where VOCALOID joins them)                                      full part / match level
+blip           pitch or volume jumps inside a vowel (a hiccup in every note)       convert again / another
+                                                                                    recording
 mixup          the vowel sounds like another vowel than its label ([k a] sings o)  rebuild it from others
 damage         the unit sounds different from the recording it came from           take the recording back
 clipping       flattened peaks (distortion)                                        repair the peaks
@@ -29,6 +34,7 @@ short-loop     a held vowel shorter than VOCALOID likes (loops audibly)         
     applied  = apply_fixes(seg_folder, findings)      # in place; the originals go to _fixer_backup/
 """
 import csv
+import glob
 import json
 import os
 import re
@@ -39,7 +45,7 @@ from dataclasses import asdict, dataclass, field
 
 import numpy as np
 
-from . import audio, dbtool_io, phonemes as P
+from . import audio, dbframes, dbtool_io, phonemes as P
 
 SR = 44100
 BACKUP = '_fixer_backup'
@@ -50,6 +56,9 @@ KINDS = {   # kind: (title, plain words for the report)
     'missing': ('Missing from the DB', 'the DBTool left these units out: they cannot sing'),
     'octave': ('Buzzing (octave errors)', 'the DBTool read their pitch an octave off, so they buzz'),
     'pitch-jumps': ('Unstable pitch analysis', "the DBTool's pitch jumps around inside them (crackle, warble)"),
+    'dropout': ('Lost voice', 'the DBTool heard no voice in part of a vowel: it turns hoarse or crackles there'),
+    'join': ('Bad joins', "a transition doesn't match the held vowel it hands over to: a jump or dip between notes"),
+    'blip': ('Hiccups', 'the pitch or volume jumps inside a vowel: a blip on every note that uses it'),
     'mixup': ('Mix-ups', 'the vowel sounds like a different vowel than its label'),
     'damage': ('Quality damage', 'they sound different from the recording they were cut from'),
     'clipping': ('Clipping', 'flattened peaks: distortion'),
@@ -60,6 +69,7 @@ KINDS = {   # kind: (title, plain words for the report)
     'short-loop': ('Short held vowels', 'held notes loop audibly; only a longer recording helps'),
 }
 ORDER = list(KINDS)
+DB_KINDS = ('missing', 'octave', 'pitch-jumps', 'dropout', 'join', 'blip')    # read from the built DB
 
 
 @dataclass
@@ -69,7 +79,7 @@ class Finding:
     file: str = ''            # converted file (no extension), '' for DB-level findings
     severity: str = 'warn'    # 'bad' | 'warn'
     what: str = ''
-    fix: str = ''             # rebuild | boost | avoid | restore | declip | declick | dc | denoise | gain | ''
+    fix: str = ''             # rebuild | boost | avoid | restore | declip | declick | dc | denoise | gain | remark | ''
     data: dict = field(default_factory=dict)
 
 
@@ -477,6 +487,8 @@ def _check_db(ctx, db_path, out, log):
     # frame by frame: units made only of held sounds should have a steady pitch inside the DB
     fixed = dbtool_build.corrected_f0(ctx.rows)
     f0_of = {r['file']: fixed[r['file'] + '|' + r['unit']] for r in ctx.rows}
+    _check_frames(ctx, have, octs, f0_of, out, log)
+    jumpy_done = {(f.unit, f.file) for f in out if f.kind == 'pitch-jumps'}
     for key, path in have.items():
         phs = key[1:]
         if not all(_base(p) in P.SUSTAINED or _base(p) in P.NASAL for p in phs):
@@ -491,9 +503,208 @@ def _check_db(ctx, db_path, out, log):
         jumpy = float(np.mean((f1 > 1.45 * med) | (f1 < 0.69 * med)))
         if jumpy > 0.25:
             for f in files_of.get(tuple(phs), [])[:2]:
-                if f0_of.get(f, 0) > 0:
+                if f0_of.get(f, 0) > 0 and (unit, f) not in jumpy_done:
                     out.append(Finding('pitch-jumps', unit, f, 'warn', '%d%% of its frames jump an octave or more'
                                        % round(100 * jumpy), 'boost', {'f0': f0_of[f], 'jumpy': round(jumpy, 2)}))
+
+
+# ------------------------------------------------------------------ the DBTool's frames
+GUARD = 0.03          # s kept clear of a phoneme boundary: the sound moves there on purpose
+EDGE = 0.012          # ... and by octave-slip counting: the first frames past a consonant are a guess
+SLIP_ST = 9.0         # a frame this far off its vowel's pitch is the analysis slipping (octave), not singing
+BLIP_ST = 1.2         # one frame to the next inside a held vowel; clean banks stay under ~0.7
+BLIP_DB = 4.5
+SLIP_FLOOR_DB = 12.0  # octave slips only count this close to the vowel's own level
+JOIN_DB = 6.0         # transition edge vs its held vowel; clean banks stay within ~3
+JOIN_ST = 2.0
+
+
+def _marks(seg, name, unit, cache):
+    """The ArtSeg of unit in converted file name (the .as<N> whose phonemes are the unit's), or None."""
+    if name not in cache:
+        lst = []
+        for path in sorted(glob.glob(glob.escape(os.path.join(seg, name)) + '.as*')):
+            try:
+                lst.append((dbtool_io.read_as(path), path))
+            except Exception:                           # noqa: BLE001 - validate reports broken files
+                pass
+        cache[name] = lst
+    want = [_std(p) for p in unit.split()]
+    for a, path in cache[name]:
+        if [_std(p) for p in a.phns] == want or (len(want) == 1 and [_std(p) for p in a.phns[:1]] == want):
+            return a, path
+    return None
+
+
+def _held_parts(phs, b):
+    """For each held phoneme of a unit with marks b: (index, phoneme, side, steady span, whole span,
+    join span). side: 'S' a stationary, 'L' the vowel a transition leaves, 'R' the vowel it arrives at."""
+    held = lambda p: _base(p) in P.SUSTAINED
+    if len(phs) == 1 and len(b) == 2:
+        return [(0, phs[0], 'S', (b[0] + GUARD, b[1] - GUARD), (b[0], b[1]), None)]
+    if len(phs) != 2 or len(b) != 3:
+        return []
+    b0, al, b1 = b
+    out = []
+    if held(phs[0]):           # going into silence the vowel may fade on purpose: keep clear of that too
+        end = al - GUARD - (0.04 if phs[1] in P.SIL else 0.0)
+        out.append((0, phs[0], 'L', (b0 + 0.01, end), (b0, al - EDGE), (b0, b0 + 0.03)))
+    if held(phs[1]):
+        out.append((1, phs[1], 'R', (al + GUARD, b1 - 0.01), (al + EDGE, b1), (b1 - 0.03, b1)))
+    return out
+
+
+def _new_mark(tk, side, b, target_db, seg_lo):
+    """Where to move a transition's mark so its vowel edge is at full level: the closest point (begin mark:
+    earlier, end mark: earlier) whose next / previous 30 ms all sit within 3 dB of target_db. None if
+    there is no such point."""
+    lev = np.where(np.isfinite(tk.level), tk.level, -200.0)
+    n = max(3, int(round(0.03 / dbframes.HOP)))
+    if side == 'L':
+        cand = [i for i in range(len(tk.t)) if seg_lo + 0.005 <= tk.t[i] < b[0] - dbframes.HOP]
+        for i in reversed(cand):
+            if i + n <= len(lev) and np.all(lev[i:i + n] >= target_db - 3):
+                return round(float(tk.t[i]), 6)
+    else:
+        cand = [i for i in range(len(tk.t)) if b[1] + 0.05 <= tk.t[i] < b[2] - dbframes.HOP]
+        for i in reversed(cand):
+            if i - n + 1 >= 0 and np.all(lev[i - n + 1:i + 1] >= target_db - 3):
+                return round(float(tk.t[i]), 6)
+    return None
+
+
+def _inside(tk, st, whole, unit, name, q, made, slips_ok, f0_of, out):
+    """Octave slips, lost voice and hiccups inside one held vowel of one take (st: its steady frames)."""
+    v = tk.voiced()[st]
+    med_f0 = float(np.median(tk.f0[st][v])) if v.sum() >= 3 else 0.0
+    ref_db = float(np.median(tk.level[st][v])) if v.sum() >= 3 else 0.0
+    w0, w1 = whole
+    # octave slips anywhere in the vowel (its attack included): the DBTool lost the pitch there. Frames
+    # far under the vowel (a consonant's release, the vowel fading in) are guesses that nobody hears.
+    if med_f0 and slips_ok:
+        wh = tk.span(w0, w1)
+        wv = wh[tk.voiced()[wh] & (tk.level[wh] > ref_db - SLIP_FLOOR_DB)]
+        slips = int(np.sum(np.abs(12 * np.log2(tk.f0[wv] / med_f0)) > SLIP_ST))
+        if slips >= 2 and f0_of.get(name, 0) > 0:
+            out.append(Finding('pitch-jumps', unit, name, 'bad' if slips >= 4 else 'warn',
+                               '%d frames of its "%s" read an octave off' % (slips, q), 'boost',
+                               {'f0': f0_of[name], 'frames': slips}))
+    # lost voice: unvoiced frames in the middle of a held vowel
+    unv = int(np.sum(~v))
+    if unv >= 3 and unv >= 0.25 * len(v):
+        out.append(Finding('dropout', unit, name, 'bad', 'no voice in %d%% of its "%s" (%.0f ms)' % (
+            round(100 * unv / len(v)), q, 1000 * unv * dbframes.HOP),
+            'boost' if f0_of.get(name, 0) > 0 else '', {'f0': f0_of.get(name, 0), 'frames': unv}))
+        return
+    # hiccups: frame-to-frame steps where the vowel should simply carry on
+    f, lv = tk.f0[st], tk.level[st]
+    both = v[1:] & v[:-1]
+    with np.errstate(invalid='ignore'):
+        dst = np.abs(np.diff(12 * np.log2(np.where(f > 0, f, 1.0))))
+        ddb = np.nan_to_num(np.abs(np.diff(lv)), nan=0.0, posinf=0.0)
+    dst[~both | (dst >= SLIP_ST)] = 0.0             # octave slips are counted above
+    full = lv > ref_db - 6                          # a vowel still swelling in or fading out may change level
+    ddb[~both | ~full[1:] | ~full[:-1]] = 0.0
+    p_step = float(dst.max()) if len(dst) else 0.0
+    l_step = float(ddb.max()) if len(ddb) else 0.0
+    if p_step >= BLIP_ST or l_step >= BLIP_DB:
+        i = int(np.argmax(dst)) if p_step >= BLIP_ST else int(np.argmax(ddb))
+        t_at = float(tk.t[st][i + 1])
+        what = []
+        if p_step >= BLIP_ST:
+            what.append('the pitch steps %.1f semitones' % p_step)
+        if l_step >= BLIP_DB:
+            what.append('the level steps %.0f dB' % l_step)
+        bad = p_step >= 2 * BLIP_ST or l_step >= 6
+        joined = made.startswith('splice')
+        out.append(Finding('blip', unit, name, 'bad' if bad else 'warn', '%s at %.3f s in its "%s"%s' % (
+            ' and '.join(what), t_at, q, ' (where two recordings were joined: convert again with this '
+            'Henkan)' if joined else ''), 'avoid' if bad and not made else '',
+            {'at': round(t_at, 3), 'st': round(p_step, 2), 'db': round(l_step, 1)}))
+
+
+def _even(tk, whole, level_db):
+    """Is the whole vowel about as loud as its edge (so a gain moves both), not fading or swelling?"""
+    wx = tk.span(*whole)
+    wx = wx[tk.voiced()[wx]]
+    return len(wx) >= 3 and abs(float(np.median(tk.level[wx])) - level_db) < 3
+
+
+def _check_frames(ctx, have, octs, f0_of, out, log):
+    """What the DBTool analysed inside every held vowel, frame by frame: octave slips, lost voice and
+    hiccups, and whether each transition's vowel edge matches the held vowel VOCALOID joins it to."""
+    derived = {r['file']: r.get('derived', '') for r in ctx.rows}
+    files = defaultdict(list)                  # (phonemes) -> [(file, ArtSeg)]
+    as_path = {}
+    cache = {}
+    for r in ctx.rows:
+        m = _marks(ctx.seg, r['file'], r['unit'], cache)
+        if m:
+            key = tuple(_std(p) for p in r['unit'].split())
+            files[key].append((r['file'], m[0]))
+            as_path[(r['file'], key)] = m[1]
+    held = defaultdict(list)                   # vowel -> [(env, level, f0)] one per take (pitch)
+    read = 0
+    for key, path in have.items():
+        if key[0] == 'stat':
+            for tk in dbframes.read_unit(path):
+                prof = dbframes.held_profile([tk])
+                if prof:
+                    held[key[1]].append(prof)
+    seen = set()
+    for key, path in sorted(have.items()):
+        phs = key[1:]
+        unit = ' '.join(phs)
+        takes = dbframes.read_unit(path)
+        read += 1
+        for tk, name, a in dbframes.match_take(takes, files.get(phs, [])):
+            if (unit, name) in seen:
+                continue
+            seen.add((unit, name))
+            b = a.boundaries
+            segs = _seg_list(_segments(ctx.seg, name))
+            made = derived.get(name, '')
+            for _i, q, side, (s0, s1), (w0, w1), join in _held_parts(phs, b):
+                where = '[%s] %s' % (unit, {'S': 'held', 'L': 'start', 'R': 'end'}[side])
+                st = tk.span(s0, s1)
+                if len(st) >= 4:
+                    _inside(tk, st, (w0, w1), unit, name, q, made, unit not in octs, f0_of, out)
+                elif len(tk.span(w0, w1)) < 3:
+                    continue
+                # the join: VOCALOID crossfades this edge with the held vowel's frames
+                if join is None or not held.get(q):
+                    continue
+                jx = tk.span(*join)
+                jx = jx[tk.voiced()[jx]]
+                if len(jx) < 3:
+                    continue
+                e_f0 = float(np.median(tk.f0[jx]))
+                _env, h_lev, h_f0 = min(held[q], key=lambda h: abs(np.log2(h[2] / e_f0)))
+                d_db = float(np.median(tk.level[jx]) - h_lev)
+                d_st = float(12 * np.log2(e_f0 / h_f0))
+                if abs(d_db) >= JOIN_DB:
+                    mark = 0 if side == 'L' else 2
+                    t_new = None
+                    if d_db < 0:          # the vowel has faded (or not yet swelled) at the mark: move the mark
+                        seg_lo = next((s for p, s, e in segs if s <= b[0] < e), 0.0) if segs else 0.0
+                        t_new = _new_mark(tk, side, b, h_lev, seg_lo)
+                    if t_new is not None:
+                        fix, data = 'remark', {'as': os.path.basename(as_path[(name, phs)]), 'mark': mark,
+                                               'from': b[mark], 'to': t_new}
+                        how = '; its %s mark moves from %.3f to %.3f s' % (('begin', '', 'end')[mark], b[mark], t_new)
+                    elif _even(tk, (w0, w1), d_db + h_lev) and all(_base(p) not in P.SUSTAINED for p in phs if p != q):
+                        fix, data, how = 'gain', {'gain_db': round(float(np.clip(-d_db, -9, 9)), 1)}, ''
+                    else:
+                        fix, data, how = '', {}, ''
+                    out.append(Finding('join', unit, name, 'bad' if abs(d_db) >= 10 else 'warn',
+                                       '%s is %.0f dB %s than the held "%s" it joins%s' % (
+                                           where, abs(d_db), 'quieter' if d_db < 0 else 'louder', q, how),
+                                       fix, dict(data, db=round(d_db, 1))))
+                elif JOIN_ST <= abs(d_st) < SLIP_ST:
+                    out.append(Finding('join', unit, name, 'warn', '%s is %.1f semitones %s than the held "%s" '
+                                       'it joins' % (where, abs(d_st), 'higher' if d_st > 0 else 'lower', q),
+                                       'avoid' if not made else '', {'st': round(d_st, 2)}))
+    log('  read the analysis of %d DB units' % read)
 
 
 def diagnose(seg, db_path=None, log=print, compare_source=True):
@@ -566,12 +777,25 @@ def load_report(seg):
 
 
 # ------------------------------------------------------------------ fixing
-def _backup(seg, name):
+def _backup(seg, name, ext='.wav'):
     bdir = os.path.join(seg, BACKUP)
     os.makedirs(bdir, exist_ok=True)
-    dst = os.path.join(bdir, name + '.wav')
+    dst = os.path.join(bdir, name + ext)
     if not os.path.exists(dst):
-        shutil.copy2(os.path.join(seg, name + '.wav'), dst)
+        shutil.copy2(os.path.join(seg, name + ext), dst)
+
+
+def _remark(seg, name, d):
+    """Move one mark of a transition (its .as<N> file): the begin or end mark, to d['to'] seconds."""
+    path = os.path.join(seg, d['as'])
+    a = dbtool_io.read_as(path)
+    if abs(a.boundaries[d['mark']] - d['from']) > 1e-4:
+        return False                                    # converted again since the check: leave it
+    root, ext = os.path.splitext(d['as'])
+    _backup(seg, root, ext)
+    a.boundaries[d['mark']] = float(d['to'])
+    dbtool_io.write_as(path, a)
+    return True
 
 
 def _declip(x, runs):
@@ -685,8 +909,16 @@ def apply_fixes(seg, findings, log=print):
     {'files': n changed, 'avoid': [units to rebuild from other recordings], 'rebuild': bool}."""
     per_file = defaultdict(list)
     avoid, rebuild = set(), False
+    marks = 0
     for f in findings:
-        if f.fix == 'avoid':
+        if f.fix == 'remark':
+            try:
+                if _remark(seg, f.file, f.data):
+                    marks += 1
+                    log('  moved a mark of %s [%s]: %.3f -> %.3f s' % (f.file, f.unit, f.data['from'], f.data['to']))
+            except (OSError, ValueError, KeyError, IndexError, AssertionError) as ex:
+                log('  could not move the mark of %s [%s]: %s' % (f.file, f.unit, ex))
+        elif f.fix == 'avoid':
             avoid.add(f.unit)
         elif f.fix == 'rebuild':
             rebuild = True
@@ -732,7 +964,7 @@ def apply_fixes(seg, findings, log=print):
         audio.write_wav(path, x, SR)
         changed += 1
         log('  fixed %s [%s]: %s' % (name, fs[0].unit, ', '.join(done)))
-    return {'files': changed, 'avoid': sorted(avoid), 'rebuild': rebuild}
+    return {'files': changed + marks, 'avoid': sorted(avoid), 'rebuild': rebuild}
 
 
 def restore_backup(seg, log=print):

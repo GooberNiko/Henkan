@@ -83,6 +83,23 @@ def write_wav(path, x, sr):
         w.writeframes(y.tobytes())
 
 
+def limit(x, sr, ceiling=0.97, hold=0.005):
+    """Keep peaks under `ceiling` without clipping: the gain dips smoothly (over 2*hold) around each
+    peak that would go over, and stays 1 everywhere else. Level matching can push a bank recorded at
+    full scale over the top, and write_wav would flatten those peaks into distortion."""
+    a = np.abs(x)
+    over = np.flatnonzero(a > ceiling)
+    if not len(over):
+        return x
+    n = max(1, int(hold * sr))
+    g = np.ones(len(x) + 2 * n)
+    for i in over:
+        g[i:i + 2 * n + 1] = np.minimum(g[i:i + 2 * n + 1], ceiling / a[i])
+    w = np.hanning(2 * n + 1)
+    g = np.convolve(g, w / w.sum(), 'valid')        # each point still <= the dip it smooths
+    return x * g[:len(x)]
+
+
 def band_edges(nfft):
     """FFT bin edges of the 24 log-spaced bands of Features.spec."""
     return np.unique(np.geomspace(4, nfft // 2, 25).astype(int))
@@ -452,6 +469,20 @@ def fill_dip(x, sr, t, max_db=12.0):
         return x, depth
     g = 10 ** (np.clip(np.interp(np.arange(len(x)) / sr, ts, gain, left=0, right=0), 0, max_db) / 20)
     return (x * g).astype(np.float32), depth
+
+
+def glide_pitch(x, sr, ratio, length=0.08):
+    """x starting at ratio times its own pitch and gliding back to it over length seconds (a varying
+    resample). Returns (y, shift): shift is how much earlier (s) everything after the glide sits in y.
+    Splices use it so the second recording starts at the pitch the first one ended on."""
+    n = int(round(length * sr))
+    if len(x) < n + 2 or abs(ratio - 1) < 1e-4:
+        return x, 0.0
+    rate = np.concatenate([np.linspace(ratio, 1.0, n), np.ones(len(x))])
+    pos = np.concatenate([[0.0], np.cumsum(rate)])
+    pos = pos[pos <= len(x) - 1]
+    y = np.interp(pos, np.arange(len(x)), x).astype(x.dtype)
+    return y, float((pos[n] - n) / sr) if len(pos) > n else 0.0
 
 
 def rms_db(x):

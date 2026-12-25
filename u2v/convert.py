@@ -862,24 +862,40 @@ class Converter:
             # voiced join: linear crossfade (30 ms, 60 ms vowel to vowel), Y shifted by up to one period to line up phase
             ov = int((0.06 if Y in P.SUSTAINED else 0.03) * sr)       # vowel to vowel: a slower glide
             head = audio.cut(xa, x0, xt + ov // 2)
-            period = 1.0 / max(60.0, audio.mean_f0(self.load(cx.entry.wav)[1], x_end - 0.1, x_end) or 100.0)
+            ft_x = self.load(cx.entry.wav)[1]
+            period = 1.0 / max(60.0, audio.mean_f0(ft_x, x_end - 0.1, x_end) or 100.0)
             y_start = int(round(ya * sr)) - ov // 2
             ref = head[-ov:]
+            span = audio.cut(ya_, y_start, int(round((yz + 0.03) * sr)) + int(period * sr))
+            # Y starts at the pitch X ends on and glides to its own: a step there is a hiccup in every note
+            f_y = audio.mean_f0(self.load(cy.entry.wav)[1], ya, ya + 0.04)
+            span, shift = audio.glide_pitch(span, sr, self._pitch_step(ft_x, x_end - 0.04, x_end + ov / 2 / sr,
+                                                                     f_y))
             best_d, best_r = 0, -2.0
             for d in range(0, int(period * sr) + 1, 4):
-                seg = audio.cut(ya_, y_start + d, y_start + d + ov)
+                seg = span[d:d + ov]
                 r = float(np.dot(ref, seg) / (np.linalg.norm(ref) * np.linalg.norm(seg) + 1e-9))
                 if r > best_r:
                     best_d, best_r = d, r
-            rest = audio.cut(ya_, y_start + best_d, int(round(yz * sr)) + best_d)
+            rest = span[best_d:best_d + int(round(yz * sr)) - y_start]
             w = np.linspace(0, 1, ov)                 # phase-aligned halves add up: linear, not equal-power
             mid = head[-ov:] * (1 - w) + rest[:ov] * w
             y = np.concatenate([head[:-ov], mid, rest[ov:]])
-            ybounds = [b - best_d / sr for b in ybounds]     # Y sits best_d earlier than T
+            ybounds = [b - best_d / sr - shift for b in ybounds]     # Y sits best_d (+ glide) earlier than T
         T = n / sr
         bounds = [T] + [T + (b - ya) for b in ybounds]
         return Clip(cy.entry, [X, Y] + tail, 0.0, len(y) / sr, bounds, [False] * len(bounds),
                     'splice %s+%s' % (X, Y), audio=y)
+
+    @staticmethod
+    def _pitch_step(ft, t0, t1, f_next):
+        """The pitch ratio to start the next recording at so it carries on from t0..t1 of this one: 1 when
+        either is unvoiced, they already match, or they are too far apart to be one sung note."""
+        f_here = audio.mean_f0(ft, max(0.0, t0), t1)
+        if not f_here or not f_next:
+            return 1.0
+        st = 12 * np.log2(f_here / f_next)
+        return float(f_here / f_next) if 0.2 < abs(st) < 5 else 1.0
 
     def _splice_cv(self, clips, cands, g, C, V):
         """A consonant+vowel the bank never recorded (tsa, kye, si ...): the consonant and the first
@@ -901,15 +917,20 @@ class Converter:
         v1 = min(vend - 0.02, v0 + 0.35)
         if v1 - v0 < 0.05:
             return None
-        period = 1.0 / max(60.0, audio.mean_f0(self.load(cv.entry.wav)[1], v0, v0 + 0.1) or 100.0)
+        f_v = audio.mean_f0(self.load(cv.entry.wav)[1], v0, v0 + 0.1)
+        period = 1.0 / max(60.0, f_v or 100.0)
         start, ref = int(round(v0 * sr)), head[-ov:]
+        span = audio.cut(ya_, start, int(round((v1 + 0.03) * sr)) + int(period * sr))
+        # the recorded [C V'] often starts its vowel higher or lower than the clean V sits: glide V from the
+        # pitch the head ends on, or the join hiccups (tS+e went 150 -> 126 Hz in 10 ms)
+        span, _ = audio.glide_pitch(span, sr, self._pitch_step(self.load(cy.entry.wav)[1], ce, ce + keep, f_v))
         best_d, best_r = 0, -2.0
         for d in range(0, int(period * sr) + 1, 4):
-            seg = audio.cut(ya_, start + d, start + d + ov)
+            seg = span[d:d + ov]
             r = float(np.dot(ref, seg) / (np.linalg.norm(ref) * np.linalg.norm(seg) + 1e-9))
             if r > best_r:
                 best_d, best_r = d, r
-        rest = audio.cut(ya_, start + best_d, int(round(v1 * sr)) + best_d)
+        rest = span[best_d:best_d + int(round((v1 - v0) * sr))]
         # level: the new vowel continues at the level the recorded one started with
         g_db = audio.rms_db(head[-ov:]) - audio.rms_db(rest[:ov])
         rest = rest * 10 ** (float(np.clip(g_db, -9, 9)) / 20)
@@ -1474,6 +1495,7 @@ class Converter:
             y = self._brighten(c.segments(), c.start, y)
             if targets:
                 y = y * self.gain_curve(c, x, targets, len(y))
+            y = audio.limit(y, TARGET_SR)       # level matching must not push peaks into clipping
             audio.write_wav(base + '.wav', y, TARGET_SR)
             c.end = c.start + (b - a) / TARGET_SR
             segs = [(sx(p), s - c.start, e - c.start) for p, s, e in c.segments()]
@@ -1546,6 +1568,9 @@ class Converter:
                 tgt = targets.get((g, p), targets.get((g, src)))
                 if tgt is not None:
                     y = y * 10 ** (float(np.clip(tgt - lvl, -9, 9)) / 20)
+                pk = float(np.abs(y).max()) if len(y) else 0.0
+                if pk > 0.97:                   # a held vowel: one steady gain, never a pumping limiter
+                    y = y * (0.97 / pk)
                 audio.write_wav(base + '.wav', y, TARGET_SR)
                 p0, p1, d = pad / TARGET_SR, (pad + len(body)) / TARGET_SR, len(y) / TARGET_SR
                 # The DBTool analyses the whole stationary segment, so its edges must already be at full

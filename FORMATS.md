@@ -86,3 +86,60 @@ Common fields:
 The DB `.dat` has a `PHDC` chunk: u32 size, u32 ?, u32 count, then count × 31-byte records (30-byte name + 1-byte unvoiced flag).
 The Japanese dictionary in this devkit has **no `b`/`b'`** (and no `h\`, `p\'`), so units using them are skipped unless you add them to the dictionary and rebuild the DB.
 `Japanese Dictionary/Japanese_Dictionary_b.txt` is the same dictionary plus `b`, `b'` and `p\'`: create the singer DB from it (File → New singer database) and convert with `--dict` pointing at it.
+
+## Built DB unit files: the DBTool's frame analysis (read by `u2v/dbframes.py`)
+
+`<DB>/voice/articulation/<p1>/<p2>` and `<DB>/voice/stationary/normal/<p>/<n>` (names escaped `%NN%`) hold one
+`ARTp` / `STAp` block per recording that made it in (an `ARTu` header first for articulations):
+
+* `ARTp`/`STAp` +16: f64 **end mark − begin mark** (s) of the `.as<N>` it was built from (stationaries: a few
+  frames shorter), which is how a block is tied back to its converted file.
+* `SND` chunk: the **whole converted .wav** (`'SND '`, u32 size, u32 rate, u16 channels, u32 samples, int16 data).
+* After the `EpR` chunk: one `FRM2` frame per **256 samples** (5.8 ms), in regions back to back. An
+  articulation's regions are: start → note align, note align → end mark, end mark → end of the recording
+  (each region is followed by a small `RGN ` chunk whose f64 at +8 is its length). A region's frame clock
+  starts at 0 again, so a frame's time in the recording is the region's start + its own time.
+
+`FRM2` frame: +4 u32 frame size, +12 f64 time in its region (s), +28 u32 partial count *n* (outside 1..3999:
+no voice in this frame), +32 f32[n] partial frequencies (Hz), then f32[n] partial levels (dB, −127 floor),
+then f32[n] phases (rad), then the frame's EpR values.
+
+## DeepVocal source bank (written by `u2v/deepvocal.py`)
+
+`voice.dvcfg` is JSON next to the wavs, CRLF, no BOM, three-space indent, keys sorted, `"key" : value`.
+One object per sample, keyed `"<pitch>-><symbol>"` (`"D#4->ka"`). `startTime` / `endTime` are seconds in
+the wav; every other time is seconds from `startTime`.
+
+| field | CV (`ka`, `a`, `n`) | VX (`a_k`, `a_a`, `a_-`) |
+|---|---|---|
+| `srcType` | `"CV"` | `"VX"` |
+| `connectPoint` | where the crossfade in ends (oto offset) | same (oto overlap) |
+| `preutterance` | consonant → vowel boundary | — |
+| `vowelStart`, `vowelEnd` | the steady vowel the note holds on | — |
+| `tailPoint` | `endTime − 0.005` | the next sound's onset + 25 ms (consonant) / 80 ms (vowel, end) |
+| `endTime` | end of the sound | `tailPoint + 0.06` |
+
+`pitch`, `symbol`, `wavName` (file in the same folder) and `updateTime` (`"YYYY-MM-DD hh:mm:ss"`) complete
+each entry. Symbols are DeepVocal's built-in Japanese table (`symbol,consonant,vowel`, e.g. `ki,ky,i`);
+a VX is named by the next symbol's consonant (`a_ky` before `ki`) or vowel (`a_a`), `-` for silence.
+
+`.dvtb` (DeepVocal ToolBox project): `SHARPKEYTOOLBOX`, u32 1, u32 length of the rest, then u32-length-
+prefixed strings: (empty), the symbol table, the vowel table (`a,a` …), voiced consonants, unvoiced
+consonants (CRLF-separated), then u32 0, u32 0, u32 1 (wav folder count), the wav folder, u32 1, u8 0, the
+model folder, the singer folder to export to, the pitch (`D#4`), the singer name. Henkan's writer
+reproduces a ToolBox-saved file byte for byte.
+
+## NiaoNiao bank (written by `u2v/niaoniao.py`)
+
+Read from the Voicebank Maker's own code (`Voice.exe` is a PyInstaller-packed Python 2.6 app:
+`tabMgr.package`, `waveAnalyzer.writeInfo`). A bank is a folder in NiaoNiao's `src\`:
+
+- `voice.d`: every syllable's 16-bit mono 44.1 kHz samples, back to back, no header.
+- `inf.d`: one base64 line per row (`\n` after each). Row 1 `v1`, row 2 `<count> 0 0 0 0 0 0 0 0 0`
+  (count, mode, rate, bits, channels, free, password, three spares), then per syllable
+  `name offset length vowel tail pitch amp_part amp_all\n`: offset and length in **bytes** of
+  `voice.d`; `vowel` (consonant → vowel) and `tail` (where the release starts; the vowel between is
+  stretched) in samples from the syllable's start; `pitch` in Hz (`%.1f`): NiaoNiao never measures pitch, it cuts its grains one written period apart from the loudest point, so this must be the pitch the held vowel really sings (Henkan measures it on the finished sample); `amp_part` / `amp_all` the mean
+  absolute sample value of the consonant and of the whole syllable. A name `x=y` writes two rows.
+- `charactor.txt` (UTF-8 with BOM, CRLF): first line `姓名:<name>`, the rest free.
+- `readme.txt`, and `head.d`: the singer's picture (a 100×100 PNG).
